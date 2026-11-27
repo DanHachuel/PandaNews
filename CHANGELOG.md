@@ -2,6 +2,16 @@
 
 Todas as versões publicadas são registradas aqui antes do publish (regra em AGENTS.md). A etiqueta visual usa PATCH de dois dígitos (ex.: 0.1.00); o registry npm normaliza para a versão canônica (ex.: 0.1.0).
 
+## 0.6.04 (2026-11-27)
+
+- **HOTFIX — resiliência da API da NVIDIA (timeout e proxy do sistema)**: o backend falhava com `httpx.ReadTimeout` ao contactar a NVIDIA. Duas causas, ambas corrigidas em `backend/core/llm_router.py`, que passa a ter um cliente único (`cliente_http()`):
+  - **Timeout generoso**: `timeout=httpx.Timeout(300.0, connect=30.0)` — 5 minutos de leitura (a NVIDIA demora em modelos grandes), 30 segundos de conexão. Antes a geração usava 60s e o teste de conexão 20s
+  - **Ignorar proxies do sistema**: `trust_env=False` — o `httpx` lê `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` do ambiente por omissão, e o backend corre **destacado**, herdando o ambiente do launcher: um proxy configurado para outra rede pendurava a requisição em vez de a completar. A chamada à NVIDIA é directa
+- **Fallback rápido e explícito no timeout**: `gerar_texto` distingue `httpx.TimeoutException`/`TimeoutError` e passa a registar `Timeout na NVIDIA (...). Acionando Google Gemini...` (a mensagem antiga, "Erro na NVIDIA", era o sintoma mais confundido com falha de credencial). O Gemini assume na mesma iteração — a notícia é gerada sem tela de erro
+- **"Testar conexão" com mensagem clara**: no timeout, `test_provider` devolve `Tempo esgotado ao contactar ... (leitura 300s / conexão 30s)` e explica que a geração segue pelo fallback — o utilizador distingue "chave não funciona" de "a NVIDIA demorou demais"
+- **Testes** (`backend/tests/test_llm_fallback.py`): 9 verificações novas — `TRUST_ENV is False`, `timeout(300.0, connect=30.0)`, o cliente **real** capturado no fio (os kwargs com que nasce), o timeout da NVIDIA a acionar o Gemini com o log próprio, e a mensagem do botão "Testar conexão" no timeout. O teste também passa a correr sem `sqlalchemy`/`bcrypt`/`jwt` instalados (stubs), porque o `configuracoes.py` multi-tenant os importa
+- Sem alteração de frontend nem do launcher
+
 ## 0.6.03 (2026-11-16)
 
 - **Multi-tenant (SaaS) — isolamento de dados por utilizador**: `user_id` (e-mail do dono, o `sub` do JWT) em `blogs`, `noticias` e `configuracoes` (`Configuracao` passa a chave composta `(user_id, chave)`). Novo helper `user_id_de()` em `backend/app/routers/auth.py` usado por **todos** os endpoints protegidos — todas as consultas filtram `WHERE user_id = <dono>` (prevenção de IDOR)

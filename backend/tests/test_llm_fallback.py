@@ -57,6 +57,8 @@ if "backend.core.database" not in sys.modules:
 
 from backend.core import llm_router  # noqa: E402
 
+import httpx  # noqa: E402 — usado pelos cenários de timeout do hotfix 0.6.01
+
 
 class _Row:
     def __init__(self, valor: str) -> None:
@@ -408,11 +410,30 @@ except ModuleNotFoundError:  # CI instala só httpx — stub mantém o teste aut
     _stub_sa = types.ModuleType("sqlalchemy")
     _stub_orm = types.ModuleType("sqlalchemy.orm")
 
+    # auth.py (multi-tenant) importa bcrypt/jwt só para os tipos; o teste de
+    # LLM nunca executa hash nem assinatura.
+    for _nome in ("bcrypt", "jwt"):
+        if _nome not in sys.modules:
+            _stub_extra = types.ModuleType(_nome)
+            if _nome == "bcrypt":
+                _stub_extra.hashpw = lambda *a, **k: b""
+                _stub_extra.gensalt = lambda *a, **k: b""
+                _stub_extra.checkpw = lambda *a, **k: False
+            else:
+                _stub_extra.encode = lambda *a, **k: b""
+                _stub_extra.decode = lambda *a, **k: {}
+            sys.modules[_nome] = _stub_extra
+
     class _SessionStub:  # só existe por causa da anotação de tipo da rota
         pass
 
     _stub_orm.Session = _SessionStub
     _stub_sa.orm = _stub_orm
+
+    def _select_stub(*a, **k):  # auth.py importa `select`; o teste nunca executa a query
+        raise RuntimeError("select() só existe com sqlalchemy instalado")
+
+    _stub_sa.select = _select_stub
     sys.modules["sqlalchemy"] = _stub_sa
     sys.modules["sqlalchemy.orm"] = _stub_orm
 
@@ -468,6 +489,96 @@ check(
     == "mistralai/mistral-large-4-1t-a52b",
     "GET: a UI recebe o id limpo mesmo com valor prefixado no banco",
 )
+
+# --------------------------- 6) HOTFIX 0.6.01 — timeout generoso + trust_env
+
+check(
+    llm_router.TRUST_ENV is False,
+    "hotfix 0.6.01: TRUST_ENV é False — o cliente ignora HTTP_PROXY/HTTPS_PROXY do sistema",
+)
+check(
+    llm_router.TIMEOUT_LEITURA_SEGUNDOS == 300.0 and llm_router.TIMEOUT_CONEXAO_SEGUNDOS == 30.0,
+    "hotfix 0.6.01: leitura de 300s e conexão de 30s (a NVIDIA demora em modelos grandes)",
+)
+
+# O cliente REAL tem de nascer com esses valores — capturados no fio.
+kwargs_cliente: list[dict] = []
+
+
+class _ClientQueCapturaKwargs:
+    def __init__(self, *a, **k) -> None:
+        kwargs_cliente.append(k)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        return _RespostaHttp(
+            200,
+            {"choices": [{"message": {"content": "ok"}}], "model": (json or {}).get("model", "")},
+        )
+
+
+llm_router.httpx.Client = _ClientQueCapturaKwargs
+llm_router.chamar_provedor(_db_com_chaves(), "nvidia", "escreva", 64)
+
+check(
+    len(kwargs_cliente) > 0 and kwargs_cliente[-1].get("trust_env") is False,
+    "hotfix 0.6.01: httpx.Client nasce com trust_env=False na chamada de geração",
+)
+timeout_usado = kwargs_cliente[-1].get("timeout") if kwargs_cliente else None
+check(
+    getattr(timeout_usado, "read", None) == 300.0 and getattr(timeout_usado, "connect", None) == 30.0,
+    f"hotfix 0.6.01: httpx.Client nasce com timeout(300.0, connect=30.0) — obtido: {timeout_usado!r}",
+)
+
+# 6b) Timeout na NVIDIA -> Gemini assume, com a mensagem própria no log
+class _ClientTimeout:
+    """Timeout só na NVIDIA; o Gemini responde normalmente."""
+
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        if "gemini" in (json or {}).get("model", ""):
+            return _RespostaHttp(
+                200,
+                {"choices": [{"message": {"content": "noticia do gemini"}}], "model": (json or {}).get("model", "")},
+            )
+        raise httpx.ReadTimeout("timed out", request=None)
+
+
+llm_router.httpx.Client = _ClientTimeout
+registros.clear()
+texto_timeout, provedor_timeout = llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia")
+check(provedor_timeout == "gemini", "timeout na NVIDIA -> o Gemini assume a geração")
+check(
+    any("Timeout na NVIDIA (" in m and "Acionando Google Gemini" in m for m in registros),
+    f"timeout na NVIDIA -> log 'Timeout na NVIDIA (...). Acionando Google Gemini...' — obtido: {registros}",
+)
+
+# 6c) o botão "Testar conexão" devolve uma mensagem que distingue timeout de credencial
+resultado_timeout = llm_router.test_provider(_db_com_chaves(), "nvidia")
+check(
+    resultado_timeout.get("ok") is False and "Tempo esgotado" in resultado_timeout.get("detail", ""),
+    "test_provider: timeout devolve 'Tempo esgotado...' em texto legível para a tela",
+)
+check(
+    "fallback" in resultado_timeout.get("detail", ""),
+    "test_provider: a mensagem de timeout explica que a geração segue pelo Gemini",
+)
+
+llm_router.httpx.Client = _ClientQueCapturaKwargs
+
 
 # ------------------------------------------------------------- veredicto
 

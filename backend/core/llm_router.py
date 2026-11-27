@@ -32,7 +32,31 @@ PROVEDORES = ("nvidia", "google")
 # Nomes exibidos no log — a mensagem de fallback usa estes rótulos.
 NOMES_PROVEDORES = {"nvidia": "NVIDIA", "google": "Google Gemini"}
 
-TIMEOUT_SEGUNDOS = 60.0
+# ------------------------------------------------- cliente HTTP (hotfix 0.6.01)
+#
+# TIMEOUT GENEROSO: a NVIDIA demora a responder em modelos grandes (o sintoma
+# clássico era `httpx.ReadTimeout` a cortar a chamada). 5 minutos de leitura e
+# 30 segundos de conexão.
+TIMEOUT_LEITURA_SEGUNDOS = 300.0
+TIMEOUT_CONEXAO_SEGUNDOS = 30.0
+#
+# IGNORAR PROXIES DO SISTEMA: o `httpx` lê HTTP_PROXY/HTTPS_PROXY/ALL_PROXY do
+# ambiente por omissão (`trust_env=True`). O backend corre DESTACADO e herda o
+# ambiente do launcher — um proxy mal configurado (ou configurado para outra
+# rede) pendura a requisição em vez de a completar. A chamada à NVIDIA é
+# DIRECTA: `trust_env=False`.
+TRUST_ENV = False
+
+# Mantido por compatibilidade (testes e leituras antigas).
+TIMEOUT_SEGUNDOS = TIMEOUT_LEITURA_SEGUNDOS
+
+
+def cliente_http() -> httpx.Client:
+    """Cliente HTTP do router: timeout generoso e sem proxies do sistema."""
+    return httpx.Client(
+        timeout=httpx.Timeout(TIMEOUT_LEITURA_SEGUNDOS, connect=TIMEOUT_CONEXAO_SEGUNDOS),
+        trust_env=TRUST_ENV,
+    )
 
 # Prefixos de convenção de proxy (LiteLLM e correlatos). A API da NVIDIA NIM
 # recebe o id "cru" do modelo — `mistralai/mistral-large-4-1t-a52b` — e não
@@ -165,7 +189,10 @@ def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_id: st
         "max_tokens": max_tokens,
     }
 
-    with httpx.Client(timeout=TIMEOUT_SEGUNDOS) as client:
+    # HOTFIX 0.6.01: cliente com timeout de 300s e trust_env=False — o backend
+    # destacado herda o ambiente do launcher e um proxy do sistema pendurava a
+    # requisição (ReadTimeout).
+    with cliente_http() as client:
         resposta = client.post(endpoint, headers=_headers(cfg["api_key"]), json=payload)
         resposta.raise_for_status()
         dados = resposta.json()
@@ -207,8 +234,14 @@ def gerar_texto(db, prompt: str, max_tokens: int = 1024, user_id: str = "") -> t
 
         except Exception as exc:  # noqa: BLE001 — fallback implacável: TUDO troca de provedor
             ultimo_erro = exc
+            eh_timeout = isinstance(exc, (httpx.TimeoutException, TimeoutError))
             if proximo:
-                logger.warning("Erro na %s (%s). Acionando %s...", nome, exc, nome_proximo)
+                if eh_timeout:
+                    # HOTFIX 0.6.01: timeout tem mensagem própria — era o
+                    # sintoma mais confundido com falha de credencial.
+                    logger.warning("Timeout na %s (%s). Acionando %s...", nome, exc, nome_proximo)
+                else:
+                    logger.warning("Erro na %s (%s). Acionando %s...", nome, exc, nome_proximo)
             else:
                 logger.warning("Erro na %s (%s). Sem provedor restante no fallback.", nome, exc)
 
@@ -252,9 +285,22 @@ def test_provider(db, provider: str, user_id: str = "") -> dict:
     }
 
     try:
-        with httpx.Client(timeout=20.0) as client:
+        with cliente_http() as client:
             resp = client.post(endpoint, headers=_headers(cfg["api_key"]), json=payload)
     except httpx.HTTPError as exc:
+        # ReadTimeout/ConnectTimeout caem aqui e voltam em texto legível para a
+        # tela: o utilizador precisa de distinguir "a chave não funciona" de
+        # "a NVIDIA demorou demais" (hotfix 0.6.01).
+        if isinstance(exc, httpx.TimeoutException):
+            return {
+                "ok": False,
+                "detail": (
+                    f"Tempo esgotado ao contactar {endpoint} "
+                    f"(leitura {TIMEOUT_LEITURA_SEGUNDOS:.0f}s / conexão {TIMEOUT_CONEXAO_SEGUNDOS:.0f}s): {exc}. "
+                    "A NVIDIA pode estar lenta — tente novamente ou escolha outro modelo. "
+                    "A geração de notícias segue pelo fallback (Gemini)."
+                ),
+            }
         return {"ok": False, "detail": f"Não foi possível testar {endpoint}: {exc}"}
 
     elapsed_ms = int(resp.elapsed.total_seconds() * 1000)
