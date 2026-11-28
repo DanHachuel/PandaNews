@@ -1,6 +1,9 @@
 export interface SecretInfo {
   configured: boolean;
   preview: string;
+  // HOTFIX 0.6.10: flag explícita de "existe chave salva" — o botão Testar e
+  // a listagem usam isto para actuar com o input vazio (chave mascarada).
+  has_api_key?: boolean;
 }
 
 export interface Blog {

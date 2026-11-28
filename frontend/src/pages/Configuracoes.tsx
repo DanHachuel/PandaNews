@@ -128,15 +128,19 @@ export function Configuracoes() {
   });
 
   // Lista dinâmica de modelos NVIDIA NIM (proxy — a chave nunca vai ao frontend).
+  // HOTFIX 0.6.10: chave digitada na tela entra como override (?api_key=); com
+  // o input vazio o request sai sem chave e o backend usa a chave do banco.
+  const chaveNvidiaDigitada = secrets.nvidia_api_key.trim();
+  const sufixoChaveNvidia = chaveNvidiaDigitada ? `?api_key=${encodeURIComponent(chaveNvidiaDigitada)}` : '';
   const {
     data: modelosData,
     isFetching: carregandoModelos,
     refetch: recarregarModelos,
   } = useQuery({
-    queryKey: ['nvidia-models'],
+    queryKey: ['nvidia-models', chaveNvidiaDigitada || null],
     queryFn: () =>
       apiGet<{ models: string[]; modelo_atual?: string; modelo_atual_disponivel?: boolean }>(
-        '/configuracoes/llm/nvidia/models',
+        `/configuracoes/llm/nvidia/models${sufixoChaveNvidia}`,
       ),
     retry: false,
     staleTime: 5 * 60 * 1000,
@@ -150,15 +154,17 @@ export function Configuracoes() {
 
   // HOTFIX 0.6.06: parity com a NVIDIA — o Gemini também passa a ter select
   // dinâmico (o campo de texto livre com `gemini-3.8-flash` obrigava a adivinhar).
+  const chaveGoogleDigitada = secrets.google_api_key.trim();
+  const sufixoChaveGoogle = chaveGoogleDigitada ? `?api_key=${encodeURIComponent(chaveGoogleDigitada)}` : '';
   const {
     data: modelosGemini,
     isFetching: carregandoGemini,
     refetch: recarregarGemini,
   } = useQuery({
-    queryKey: ['gemini-models'],
+    queryKey: ['gemini-models', chaveGoogleDigitada || null],
     queryFn: () =>
       apiGet<{ models: string[]; modelo_atual?: string; modelo_atual_disponivel?: boolean }>(
-        '/configuracoes/llm/gemini/models',
+        `/configuracoes/llm/gemini/models${sufixoChaveGoogle}`,
       ),
     retry: false,
     staleTime: 5 * 60 * 1000,
@@ -214,8 +220,12 @@ export function Configuracoes() {
     testar.mutate(provider);
   }
 
-  const temChaveNvidia = !!secrets.nvidia_api_key.trim() || !!config?.nvidia_api_key?.configured;
-  const temChaveGemini = !!secrets.google_api_key.trim() || !!config?.google_api_key?.configured;
+  // HOTFIX 0.6.10: `has_api_key` (banco) OU `configured` — chave salva existe
+  // mesmo com o input vazio (placeholder mascarado); a digitada também vale.
+  const temChaveNvidia =
+    !!secrets.nvidia_api_key.trim() || !!config?.nvidia_api_key?.has_api_key || !!config?.nvidia_api_key?.configured;
+  const temChaveGemini =
+    !!secrets.google_api_key.trim() || !!config?.google_api_key?.has_api_key || !!config?.google_api_key?.configured;
 
   function mover(provider: string, dir: -1 | 1) {
     const ordem = form.llm_fallback_ordem.split(',').map((s) => s.trim());
@@ -307,8 +317,9 @@ export function Configuracoes() {
               )}
               {!carregandoModelos && modelosNvidia.length === 0 && (
                 <p className="mt-2 text-xs text-amber-500">
-                  Lista indisponível (chave não configurada ou NVIDIA fora do ar) — o modelo atual é mantido. Configure a
-                  API key e clique em ↻ para buscar.
+                  {temChaveNvidia
+                    ? 'Lista indisponível (NVIDIA fora do ar, chave sem permissão de leitura ou instante de rede) — a chave salva continua válida. Tente ↻ novamente.'
+                    : 'Lista indisponível (chave não configurada ou NVIDIA fora do ar) — o modelo atual é mantido. Configure a API key e clique em ↻ para buscar.'}
                 </p>
               )}
             </Field>
@@ -396,8 +407,9 @@ export function Configuracoes() {
               </div>
               {!carregandoGemini && listaGemini.length === 0 && (
                 <p className="mt-2 text-xs text-amber-500">
-                  Lista indisponível (chave não configurada ou Google fora do ar) — o modelo atual é mantido.
-                  Configure a API key e clique em ↻ para buscar.
+                  {temChaveGemini
+                    ? 'Lista indisponível (Google fora do ar, chave sem permissão de leitura ou instante de rede) — a chave salva continua válida. Tente ↻ novamente.'
+                    : 'Lista indisponível (chave não configurada ou Google fora do ar) — o modelo atual é mantido. Configure a API key e clique em ↻ para buscar.'}
                 </p>
               )}
             </Field>

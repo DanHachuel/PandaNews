@@ -22,11 +22,13 @@ CHAVES_MODELO = ("nvidia_model", "google_model")
 
 
 def _mask(value: str) -> dict:
+    # HOTFIX 0.6.10: `has_api_key` explícito — a UI usa esta flag para decidir
+    # se o botão "Testar conexão"/↻ pode actuar (chave no banco, input vazio).
     if not value:
-        return {"configured": False, "preview": ""}
+        return {"configured": False, "has_api_key": False, "preview": ""}
     if len(value) <= 8:
-        return {"configured": True, "preview": "••••"}
-    return {"configured": True, "preview": f"{value[:4]}••••{value[-4:]}"}
+        return {"configured": True, "has_api_key": True, "preview": "••••"}
+    return {"configured": True, "has_api_key": True, "preview": f"{value[:4]}••••{value[-4:]}"}
 
 
 def _listar_backups() -> list[dict]:
@@ -126,6 +128,10 @@ def obter_configuracoes(
 def listar_modelos_nvidia(
     db: Session = Depends(get_db),
     usuario: Usuario = Depends(usuario_atual),
+    # HOTFIX 0.6.10: query param opcional (`?api_key=`) — default None puro (não
+    # Query()) para a chamada directa em testes continuar a funcionar: o valor
+    # literal do default seria um objecto FastAPI, nunca None.
+    api_key: str | None = None,
 ) -> dict:
     """Lista os modelos NVIDIA NIM disponíveis para a chave configurada.
 
@@ -137,12 +143,19 @@ def listar_modelos_nvidia(
     HOTFIX 0.5.03: os ids voltam **limpos** — sem o prefixo ``nvidia_nim/``
     de convenção do LiteLLM. O frontend só exibe (e só pode salvar) o id que
     a API da NVIDIA aceita no ``/chat/completions``.
+
+    HOTFIX 0.6.10: ``?api_key=`` (opcional) tem prioridade — a chave digitada
+    na tela funciona sem ser salva. Vazia ou ausente, cai na chave do banco:
+    a listagem nunca mais falha por "chave não configurada" quando existe
+    chave salva (mesmo fallback da geração de texto).
     """
     import httpx
 
     from backend.core.llm_router import _normalizar_base_url, provider_config
 
     cfg = provider_config(db, "nvidia", user_id_de(usuario))
+    if api_key and api_key.strip():
+        cfg = {**cfg, "api_key": api_key.strip()}
     if not cfg["api_key"]:
         raise HTTPException(status_code=400, detail="API Key da NVIDIA não configurada — adicione-a antes de listar os modelos.")
     base = _normalizar_base_url(cfg["base_url"])
@@ -199,6 +212,7 @@ def _modelo_gemini_util(item: dict) -> bool:
 def listar_modelos_gemini(
     db: Session = Depends(get_db),
     usuario: Usuario = Depends(usuario_atual),
+    api_key: str | None = None,
 ) -> dict:
     """Lista os modelos Gemini disponíveis para a chave configurada.
 
@@ -209,12 +223,17 @@ def listar_modelos_gemini(
 
     Filtra apenas modelos com `generateContent` (ignora embedding) e devolve os
     ids **sem** o prefixo `models/`, ordenados.
+
+    HOTFIX 0.6.10: ``?api_key=`` (opcional) tem prioridade — a chave digitada
+    na tela funciona sem ser salva. Vazia ou ausente, cai na chave do banco.
     """
     import httpx
 
     from backend.core.llm_router import provider_config
 
     cfg = provider_config(db, "google", user_id_de(usuario))
+    if api_key and api_key.strip():
+        cfg = {**cfg, "api_key": api_key.strip()}
     if not cfg["api_key"]:
         raise HTTPException(
             status_code=400,
@@ -246,13 +265,20 @@ def listar_modelos_gemini(
         dados = resposta.json()
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="O Google devolveu uma resposta que não é JSON.") from exc
+    # HOTFIX 0.6.10 — parsing do contrato REAL da Google (confirmado na
+    # documentação de GET /v1beta/models): envelope `models`, cada item com o
+    # campo `name` (`models/gemini-1.5-flash`) e `supportedGenerationMethods`.
+    # A 0.6.06/0.6.07 lia `data` + `id` (formato OpenAI) — contra a API real a
+    # lista vinha sempre vazia ("nenhum modelo de texto"). Mantida tolerância
+    # ao formato antigo (`data`/`id`) para não quebrar o que já existe.
+    items = dados.get("models") or dados.get("data") or []
     ids = sorted(
         {
             limpo
             for limpo in (
-                str(m.get("id") or "").replace("models/", "", 1)
-                for m in (dados.get("data") or [])
-                if m.get("id") and _modelo_gemini_util(m)
+                str(m.get("name") or m.get("id") or "").replace("models/", "", 1)
+                for m in items
+                if (m.get("name") or m.get("id")) and _modelo_gemini_util(m)
             )
             if limpo
         }
