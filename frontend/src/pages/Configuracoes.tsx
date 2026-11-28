@@ -175,7 +175,7 @@ export function Configuracoes() {
     onSuccess: () => setMsg(''),
   });
 
-  function salvarTudo() {
+  function payloadAtual(): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       ...form,
       nvidia_model: limparModelo(form.nvidia_model),
@@ -185,9 +185,37 @@ export function Configuracoes() {
     if (secrets.google_api_key.trim()) payload.google_api_key = secrets.google_api_key.trim();
     if (secrets.supabase_service_role_key.trim()) payload.supabase_service_role_key = secrets.supabase_service_role_key.trim();
     if (secrets.wordpress_app_password.trim()) payload.wordpress_app_password = secrets.wordpress_app_password.trim();
-    setMsg('');
-    salvar.mutate(payload);
+    return payload;
   }
+
+  function salvarTudo() {
+    setMsg('');
+    salvar.mutate(payloadAtual());
+  }
+
+  // HOTFIX 0.6.08 — o botão "Testar conexão" deixou de exigir um clique extra em
+  // "Salvar configurações": quando há alterações na tela, o teste salva em
+  // background e só depois dispara. Sem API key (digitada ou já salva), o botão
+  // fica desabilitado, com aviso dizendo o que falta.
+  async function testarESalvar(provider: 'nvidia' | 'google') {
+    const digitada = provider === 'nvidia' ? secrets.nvidia_api_key : secrets.google_api_key;
+    const salva = provider === 'nvidia' ? config?.nvidia_api_key?.configured : config?.google_api_key?.configured;
+    if (!digitada.trim() && !salva) {
+      setMsg('Preencha a API key antes de testar.');
+      return;
+    }
+    try {
+      // Salva automaticamente em background: o teste precisa de ler a chave e o
+      // modelo que estão na tela agora, não os que estavam gravados.
+      await salvar.mutateAsync(payloadAtual());
+    } catch {
+      return; // a mensagem de falha já vem do onError do salvar
+    }
+    testar.mutate(provider);
+  }
+
+  const temChaveNvidia = !!secrets.nvidia_api_key.trim() || !!config?.nvidia_api_key?.configured;
+  const temChaveGemini = !!secrets.google_api_key.trim() || !!config?.google_api_key?.configured;
 
   function mover(provider: string, dir: -1 | 1) {
     const ordem = form.llm_fallback_ordem.split(',').map((s) => s.trim());
@@ -285,7 +313,12 @@ export function Configuracoes() {
               )}
             </Field>
             <div className="flex items-end gap-2">
-              <Button variant="secondary" onClick={() => testar.mutate('nvidia')} disabled={testar.isPending}>
+              <Button
+                variant="secondary"
+                onClick={() => void testarESalvar('nvidia')}
+                disabled={testar.isPending || !temChaveNvidia}
+                title={temChaveNvidia ? 'Salva as configurações em background e testa a conexão' : 'Configure a API key para testar'}
+              >
                 Testar conexão
               </Button>
               {testes.nvidia && (
@@ -298,6 +331,11 @@ export function Configuracoes() {
           {testes.nvidia && !testes.nvidia.ok && (
             <p className={`mt-3 text-xs ${testes.nvidia.degraded ? 'text-amber-500' : 'text-red-400'}`}>
               {testes.nvidia.detail}
+            </p>
+          )}
+          {!temChaveNvidia && (
+            <p className="mt-2 text-xs text-amber-500">
+              Configure a API key para testar. Com a chave preenchida, o botão salva as configurações automaticamente antes de testar.
             </p>
           )}
         </Expander>
@@ -364,7 +402,12 @@ export function Configuracoes() {
               )}
             </Field>
             <div className="flex items-end gap-2">
-              <Button variant="secondary" onClick={() => testar.mutate('google')} disabled={testar.isPending}>
+              <Button
+                variant="secondary"
+                onClick={() => void testarESalvar('google')}
+                disabled={testar.isPending || !temChaveGemini}
+                title={temChaveGemini ? 'Salva as configurações em background e testa a conexão' : 'Configure a API key para testar'}
+              >
                 Testar conexão
               </Button>
               {testes.google && (
@@ -387,6 +430,11 @@ export function Configuracoes() {
               }`}
             >
               {testes.google.detail}
+            </p>
+          )}
+          {!temChaveGemini && (
+            <p className="mt-2 text-xs text-amber-500">
+              Configure a API key para testar. Com a chave preenchida, o botão salva as configurações automaticamente antes de testar.
             </p>
           )}
         </Expander>

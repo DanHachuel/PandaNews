@@ -59,6 +59,13 @@ class ConfiguracoesPatch(BaseModel):
 
 class LlmTestIn(BaseModel):
     provider: str  # nvidia | google
+    # HOTFIX 0.6.08 — o teste deixa de exigir o banco já atualizado: o
+    # frontend pode mandar os valores que estão na tela (chave recém-digitada,
+    # modelo recém-escolhido) e o endpoint os aplica antes de testar. Todos
+    # opcionais — sem eles o comportamento é o de sempre (lê o que está salvo).
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+    base_url: Optional[str] = None
 
 
 class BlogOut(BaseModel):

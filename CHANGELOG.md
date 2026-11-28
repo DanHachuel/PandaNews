@@ -2,6 +2,16 @@
 
 Todas as versões publicadas são registradas aqui antes do publish (regra em AGENTS.md). A etiqueta visual usa PATCH de dois dígitos (ex.: 0.1.00); o registry npm normaliza para a versão canônica (ex.: 0.1.0).
 
+## 0.6.08 (2026-11-28)
+
+- **HOTFIX — o botão "Testar conexão" deixou de exigir o "Salvar configurações" antes**: testar a NVIDIA ou o Gemini com alterações na tela provava a chave/modelo que estavam no **banco**, não os que o utilizador acabou de escrever — e nada na tela explicava que era preciso salvar primeiro. Agora o clique em "Testar conexão" **salva as configurações em background** e só depois dispara o teste: um clique único, sempre com os valores que estão na tela
+- `frontend/src/pages/Configuracoes.tsx`: `payloadAtual()` extraído do `salvarTudo` (um único construtor do payload de salvamento, sem duplicação) e novo `testarESalvar(provider)` — `await salvar.mutateAsync(...)` seguido de `testar.mutate(provider)`. Sem API key (digitada **ou** já salva), o botão fica desabilitado com aviso visível ("Configure a API key para testar…") e tooltip explicativo — nenhum botão tramado sem explicação
+- `backend/app/routers/llm.py` + `backend/app/schemas.py`: o endpoint `POST /api/v1/llm/test` passa a aceitar os **parâmetros atuais** no corpo (`api_key`, `model`, `base_url`, todos opcionais) e grava-os antes de testar — o banco atualizado deixa de ser pré-requisito. A gravação segue o mesmo contrato do `PUT /configuracoes`: vazio não apaga segredo, chave composta `(user_id, chave)` e o id do modelo sai limpo (Google: id técnico do catálogo; NVIDIA: sem o prefixo `nvidia_nim/`)
+- `backend/tests/test_llm_test_params.py` (novo, 16 verificações): override gravado antes do teste, payload HTTP **real** capturado no fio com o modelo que estava na tela, ausência de override a deixar o banco intacto e sem commit, vazio a não apagar segredo, nome sujo do Google gravado como id técnico, override de base URL a apontar o teste ao endpoint novo, e o payload antigo `{provider}` continuando aceite — o caminho completo do botão, sem rede e sem servidor
+- A chamada continua mínima (`max_tokens=1`): o teste continua a ser um teste de conexão real, não uma listagem de modelos
+- **Publicação**: esta versão cobre também o conteúdo da 0.6.07 (`normalizar_modelo_google`, listagem dinâmica do Gemini), que ficou commitado sem publicação — o `latest` do registry salta de 0.6.06 diretamente para 0.6.08, e a nota fica registrada aqui para não haver versão fantasma
+- Sem alteração em `scripts/`, no launcher nem no comportamento da geração — o teste é só um teste
+
 ## 0.6.07 (2026-11-28)
 
 - **HOTFIX — `HTTP 400 (unexpected model name format)` no Google Gemini**: o payload levava o **nome de exibição** gravado no banco (`gemini 2.5 Flash Lite (atual)` — com espaços, maiúsculas e o sufixo `(atual)` da UI antiga) em vez do **id técnico** do catálogo. A API da Google rejeita o formato e a listagem mantinha o nome inválido
