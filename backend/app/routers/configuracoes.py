@@ -10,7 +10,7 @@ from backend.app.routers.auth import user_id_de, usuario_atual
 from backend.app.schemas import ConfiguracoesPatch
 from backend.core.config import DEFAULT_LLM_BASE_URLS, DEFAULT_LLM_MODELS, SUPABASE_URL
 from backend.core.database import Configuracao, Usuario, get_db
-from backend.core.llm_router import get_config, limpar_nome_modelo
+from backend.core.llm_router import get_config, limpar_nome_modelo, normalizar_modelo_google
 
 router = APIRouter(prefix="/configuracoes", tags=["configuracoes"])
 
@@ -259,11 +259,17 @@ def listar_modelos_gemini(
     )
     if not ids:
         raise HTTPException(status_code=502, detail="O Google não devolveu nenhum modelo de texto para esta chave.")
-    modelo_atual = limpar_nome_modelo(cfg["model"])
+    # HOTFIX 0.6.07: o id guardado no banco pode ser um nome de exibição da UI
+    # antiga; normalizar aqui faz `modelo_atual_disponivel` comparar id com id —
+    # sem isso um modelo válido aparecia como "fora do catálogo" na UI.
+    modelo_atual = normalizar_modelo_google(
+        limpar_nome_modelo(get_config(db, "google_model", DEFAULT_LLM_MODELS["google"], user_id_de(usuario)))
+    )
     return {
         "models": ids,
         "modelo_atual": modelo_atual,
         "base_url": cfg["base_url"],
+        # O nome sujo NÃO entra na lista: a UI só pode selecionar ids reais.
         "modelo_atual_disponivel": modelo_atual in ids,
     }
 

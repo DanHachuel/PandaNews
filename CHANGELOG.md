@@ -2,6 +2,15 @@
 
 Todas as versões publicadas são registradas aqui antes do publish (regra em AGENTS.md). A etiqueta visual usa PATCH de dois dígitos (ex.: 0.1.00); o registry npm normaliza para a versão canônica (ex.: 0.1.0).
 
+## 0.6.07 (2026-11-28)
+
+- **HOTFIX — `HTTP 400 (unexpected model name format)` no Google Gemini**: o payload levava o **nome de exibição** gravado no banco (`gemini 2.5 Flash Lite (atual)` — com espaços, maiúsculas e o sufixo `(atual)` da UI antiga) em vez do **id técnico** do catálogo. A API da Google rejeita o formato e a listagem mantinha o nome inválido
+- `backend/core/llm_router.py`: nova `normalizar_modelo_google()` — remove o prefixo `models/`, deita fora o que estiver entre parênteses, converte espaços/underscores em hífen, baixa a caixa e descarta caracteres estranhos: `gemini 2.5 Flash Lite (atual)` → `gemini-2.5-flash-lite`. Se o resultado não tiver forma de id válido, cai no fallback seguro `gemini-1.5-flash` (`GEMINI_MODELO_SEGURO`). Aplicada via `_modelo_limpo()` no `provider_config` **e** no `model` do payload, para que o botão "Testar conexão" use exactamente o mesmo id da geração
+- `backend/app/routers/configuracoes.py`: `GET /configuracoes/llm/gemini/models` normaliza o `modelo_atual` antes de comparar — um modelo válido gravado como nome sujo deixava de aparecer como "fora do catálogo" na UI. A lista continua a devolver só ids limpos (embedding filtrado, `models/` removido, ordenada), com a chave em `?key=` e `trust_env=False`
+- `frontend/src/pages/Configuracoes.tsx`: `idTecnicoGemini()` espelha a normalização no navegador. A `<option>` de fallback deixou de mostrar/gravar `{modelo} (atual)` — passa a mostrar o id técnico; o `useEffect` e o `salvarTudo` gravam o id normalizado. O `<select>` do Gemini só apresenta ids que a API aceita
+- **Testes** (`backend/tests/test_llm_fallback.py`): 11 verificações novas — o caso exacto do relatório (`gemini 2.5 Flash Lite (atual)` → `gemini-2.5-flash-lite`), idempotência, fallback para nome irrecuperável, o **payload real** capturado no fio (sem espaço nem parêntese), `provider_config` e a listagem com o nome sujo no banco
+- Sem alteração de comportamento da NVIDIA — a normalização é específica do Google
+
 ## 0.6.06 (2026-11-27)
 
 - **HOTFIX — Google Gemini: listagem dinâmica e resiliência total**:

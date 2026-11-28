@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -66,6 +67,39 @@ def cliente_http() -> httpx.Client:
 # A barra dentro do id (`fornecedor/modelo`) é legítima e NÃO é removida;
 # apenas o prefixo de proxy é.
 PREFIXOS_PROXY = ("nvidia_nim/",)
+
+# Fallback seguro do Google: modelo garantidamente no catálogo e com
+# `generateContent`. Usado quando o nome guardado está irrecuperável.
+GEMINI_MODELO_SEGURO = "gemini-1.5-flash"
+
+# O id técnico do Gemini é `gemini-2.5-flash-lite`: minúsculas, sem espaços,
+# sem parênteses. A UI antiga (campo de texto livre) deixava gravar no banco
+# textos de EXIBIÇÃO como `gemini 2.5 Flash Lite (atual)`, e a API responde
+# `HTTP 400 (unexpected model name format)`.
+_REGEX_MODELO_GEMINI = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
+
+
+def normalizar_modelo_google(modelo: str) -> str:
+    """Converte um nome de modelo do Google no id técnico do catálogo.
+
+    `gemini 2.5 Flash Lite (atual)` → `gemini-2.5-flash-lite`.
+
+    Passos: remove o prefixo `models/`, deita fora o que estiver entre
+    parênteses (sufixo de exibição da UI), normaliza espaços/underscores para
+    hífen, baixa a caixa e descarta caracteres que não existem num id. Se o
+    resultado não tiver forma de id válido, devolve `GEMINI_MODELO_SEGURO` —
+    nunca um nome vazio ou com espaço, que é o que provoca o HTTP 400.
+    """
+    nome = str(modelo or "").strip()
+    nome = re.sub(r"^models/", "", nome, flags=re.IGNORECASE)
+    nome = re.sub(r"\(.*?\)", " ", nome)  # (atual), (preview), ...
+    nome = re.sub(r"\s+", "-", nome.strip())
+    nome = re.sub(r"[_]+", "-", nome)
+    nome = re.sub(r"[^a-zA-Z0-9.\-]", "", nome).lower()
+    nome = re.sub(r"-{2,}", "-", nome).strip("-.")
+    if not _REGEX_MODELO_GEMINI.match(nome):
+        return GEMINI_MODELO_SEGURO
+    return nome
 
 
 def limpar_nome_modelo(modelo: str) -> str:
@@ -149,13 +183,28 @@ def get_config(db, chave: str, padrao: str = "", user_id: str = "") -> str:
     return row.valor if row is not None and row.valor else padrao
 
 
+def _modelo_limpo(provider: str, valor: str) -> str:
+    """Id do modelo pronto para o payload HTTP, por provedor.
+
+    NVIDIA: sai o prefixo de proxy (`nvidia_nim/`). Google: HOTFIX 0.6.07 —
+    além do prefixo, o nome tem de ser o **id técnico** do catálogo. A UI
+    antiga deixava gravar textos de exibição (`gemini 2.5 Flash Lite (atual)`),
+    e a API devolvia `HTTP 400 (unexpected model name format)`.
+    """
+    limpo = limpar_nome_modelo(valor)
+    if provider == "google":
+        return normalizar_modelo_google(limpo)
+    return limpo
+
+
 def provider_config(db, provider: str, user_id: str = "") -> dict:
     return {
         "api_key": get_config(db, f"{provider}_api_key", user_id=user_id),
         "base_url": get_config(db, f"{provider}_base_url", DEFAULT_LLM_BASE_URLS[provider], user_id),
         # O id sai do banco já limpo: nada de `nvidia_nim/` no payload HTTP.
-        "model": limpar_nome_modelo(
-            get_config(db, f"{provider}_model", DEFAULT_LLM_MODELS[provider], user_id)
+        "model": _modelo_limpo(
+            provider,
+            get_config(db, f"{provider}_model", DEFAULT_LLM_MODELS[provider], user_id),
         ),
     }
 
@@ -197,7 +246,10 @@ async def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_
     # HOTFIX 0.5.03: `nvidia_nim/` é convenção do LiteLLM, não da API da
     # NVIDIA. O prefixo sai aqui — antes do POST — para o `model` do JSON
     # ser exatamente o id do catálogo (`mistralai/...`).
-    modelo = limpar_nome_modelo(cfg["model"])
+    # HOTFIX 0.6.07: para o Google o id tem de ser o técnico do catálogo —
+    # `_modelo_limpo` converte `gemini 2.5 Flash Lite (atual)` em
+    # `gemini-2.5-flash-lite` e cai no fallback seguro se não tiver forma de id.
+    modelo = _modelo_limpo(provider, cfg["model"])
     payload = {
         "model": modelo,
         "messages": [{"role": "user", "content": prompt}],

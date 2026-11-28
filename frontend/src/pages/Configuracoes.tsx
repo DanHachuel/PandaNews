@@ -14,6 +14,24 @@ const NOME_PROVEDOR: Record<string, string> = { nvidia: 'NVIDIA NIM', google: 'G
 // nunca deve sobrar um id que a NVIDIA recusaria no /chat/completions.
 const limparModelo = (id: string) => (id ?? '').replace(/^\s*nvidia_nim\//i, '').trim();
 
+// HOTFIX 0.6.07: o nome de exibição da UI antiga (`gemini 2.5 Flash Lite (atual)`)
+// chegou ao banco e a API do Google devolvia HTTP 400 "unexpected model name
+// format". Esta função devolve o id técnico do catálogo. Espelha
+// `normalizar_modelo_google` do backend, para que o <select> mostre e grave
+// apenas ids que a API aceita.
+const idTecnicoGemini = (nome: string) => {
+  const id = (nome ?? '')
+    .replace(/^models\//i, '')
+    .replace(/\(.*?\)/g, ' ') // (atual), (preview), ...
+    .trim()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-zA-Z0-9.\-]/g, '')
+    .toLowerCase()
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return /^[a-z0-9][a-z0-9.\-]*$/.test(id) ? id : 'gemini-1.5-flash';
+};
+
 export function Configuracoes() {
   const queryClient = useQueryClient();
   const { data: config } = useQuery({
@@ -78,7 +96,7 @@ export function Configuracoes() {
       nvidia_base_url: config.nvidia_base_url,
       nvidia_model: limparModelo(config.nvidia_model),
       google_base_url: config.google_base_url,
-      google_model: limparModelo(config.google_model),
+      google_model: idTecnicoGemini(config.google_model),
       llm_fallback_ordem: config.llm_fallback_ordem,
       supabase_url: config.supabase_url,
       intervalo_padrao_horas: config.intervalo_padrao_horas,
@@ -161,6 +179,7 @@ export function Configuracoes() {
     const payload: Record<string, unknown> = {
       ...form,
       nvidia_model: limparModelo(form.nvidia_model),
+      google_model: idTecnicoGemini(form.google_model),
     };
     if (secrets.nvidia_api_key.trim()) payload.nvidia_api_key = secrets.nvidia_api_key.trim();
     if (secrets.google_api_key.trim()) payload.google_api_key = secrets.google_api_key.trim();
@@ -313,10 +332,15 @@ export function Configuracoes() {
                   disabled={carregandoGemini}
                 >
                   {carregandoGemini && <option value="">Carregando modelos…</option>}
-                  {/* Fallback resiliente: mantém o modelo atual se a lista não o trouxer */}
-                  {form.google_model && !listaGemini.includes(form.google_model) && (
-                    <option value={form.google_model}>{form.google_model} (atual)</option>
-                  )}
+                  {/* Fallback resiliente: o valor gravado pode ser um nome de
+                      exibição antigo — normaliza para o id técnico antes de
+                      mostrar/gravar (hotfix 0.6.07). */}
+                  {form.google_model &&
+                    !listaGemini.includes(idTecnicoGemini(form.google_model)) && (
+                      <option value={idTecnicoGemini(form.google_model)}>
+                        {idTecnicoGemini(form.google_model)}
+                      </option>
+                    )}
                   {listaGemini.map((m) => (
                     <option key={m} value={m}>
                       {m}

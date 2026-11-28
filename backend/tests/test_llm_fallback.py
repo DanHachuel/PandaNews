@@ -758,6 +758,131 @@ check(texto_retry == "noticia do gemini", "gemini: conteúdo devolvido depois do
 check(esperas_gemini == [1], f"gemini: só uma espera (1s) entre a falha e a recuperação — obtido: {esperas_gemini}")
 
 
+# ---------------- 8) HOTFIX 0.6.07 — nome de modelo do Google normalizado
+
+check(
+    llm_router.normalizar_modelo_google("gemini 2.5 Flash Lite (atual)")
+    == "gemini-2.5-flash-lite",
+    "0.6.07: 'gemini 2.5 Flash Lite (atual)' -> 'gemini-2.5-flash-lite' (o HTTP 400 era isto)",
+)
+check(
+    llm_router.normalizar_modelo_google("models/gemini-2.5-flash-lite") == "gemini-2.5-flash-lite",
+    "0.6.07: prefixo 'models/' também sai do nome",
+)
+check(
+    llm_router.normalizar_modelo_google("Gemini 2.5 Flash") == "gemini-2.5-flash",
+    "0.6.07: maiúsculas e espaços normalizados para o id do catálogo",
+)
+check(
+    llm_router.normalizar_modelo_google("") == llm_router.GEMINI_MODELO_SEGURO
+    and llm_router.normalizar_modelo_google("   ") == llm_router.GEMINI_MODELO_SEGURO
+    and llm_router.normalizar_modelo_google("???") == llm_router.GEMINI_MODELO_SEGURO,
+    f"0.6.07: nome irrecuperável cai no fallback seguro ({llm_router.GEMINI_MODELO_SEGURO})",
+)
+check(
+    llm_router.normalizar_modelo_google("gemini-2.5-flash-lite") == "gemini-2.5-flash-lite",
+    "0.6.07: id já limpo passa intacto (idempotente)",
+)
+
+# O payload REAL do Gemini tem de levar o id técnico, mesmo com o banco sujo.
+payloads_sujos: list[dict] = []
+
+
+class _ClientPayloadSujo:
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        payloads_sujos.append(json)
+        return _RespostaHttp(
+            200,
+            {"choices": [{"message": {"content": "ok"}}], "model": (json or {}).get("model", "")},
+        )
+
+
+_db_sujo = FakeDB(
+    {"google_api_key": "go-test", "google_model": "gemini 2.5 Flash Lite (atual)"}
+)
+_httpx_client_atual = llm_router.httpx.Client
+llm_router.httpx.Client = _ClientPayloadSujo
+try:
+    asyncio.run(llm_router.chamar_provedor(_db_sujo, "google", "escreva", 64))
+finally:
+    llm_router.httpx.Client = _httpx_client_atual
+
+check(
+    payloads_sujos
+    and payloads_sujos[-1].get("model") == "gemini-2.5-flash-lite",
+    f"0.6.07: payload['model'] do Gemini é o id técnico — obtido: {payloads_sujos[-1].get('model') if payloads_sujos else None!r}",
+)
+check(
+    payloads_sujos and " " not in str(payloads_sujos[-1].get("model", ""))
+    and "(" not in str(payloads_sujos[-1].get("model", "")),
+    "0.6.07: nenhum espaço nem parêntese no model enviado (causa do HTTP 400)",
+)
+
+# provider_config já entrega o id limpo — o teste de conexão usa o mesmo valor.
+check(
+    llm_router.provider_config(_db_sujo, "google")["model"] == "gemini-2.5-flash-lite",
+    "0.6.07: provider_config devolve o id técnico (teste de conexão incluído)",
+)
+
+# A listagem continua a devolver só ids limpos e o modelo sujo não entra nela.
+pedidos_gemini_607: list[dict] = []
+
+
+class _ClientGetSujo:
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, url, **kw):
+        pedidos_gemini_607.append({"url": url, "params": kw.get("params")})
+        return _RespostaHttp(
+            200,
+            {
+                "data": [
+                    {"id": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                    {"id": "models/gemini-1.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+
+llm_router.httpx.Client = _ClientGetSujo
+try:
+    catalogo_sujo = configuracoes.listar_modelos_gemini(_db_sujo, _UtilizadorFalso())
+finally:
+    llm_router.httpx.Client = _httpx_client_atual
+
+check(
+    catalogo_sujo.get("models") == ["gemini-1.5-flash", "gemini-2.5-flash-lite"],
+    f"0.6.07: listagem sem 'models/' e ordenada — obtido: {catalogo_sujo.get('models')}",
+)
+check(
+    catalogo_sujo.get("modelo_atual") == "gemini-2.5-flash-lite"
+    and catalogo_sujo.get("modelo_atual_disponivel") is True,
+    "0.6.07: modelo guardado como nome sujo é reconhecido no catálogo (id limpo dos dois lados)",
+)
+check(
+    pedidos_gemini_607
+    and pedidos_gemini_607[0]["url"] == "https://generativelanguage.googleapis.com/v1beta/models"
+    and pedidos_gemini_607[0]["params"] == {"key": "go-test"},
+    f"0.6.07: URL e chave em ?key= correctos — obtido: {pedidos_gemini_607[:1]}",
+)
+
+
 # ------------------------------------------------------------- veredicto
 
 print()
