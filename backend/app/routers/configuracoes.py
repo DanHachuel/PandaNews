@@ -184,6 +184,90 @@ def listar_modelos_nvidia(
     }
 
 
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+def _modelo_gemini_util(item: dict) -> bool:
+    """True só para modelos que geram texto (ignora embedding e correlatos)."""
+    metodos = item.get("supportedGenerationMethods") or []
+    if not isinstance(metodos, list):
+        return True
+    return "generateContent" in metodos
+
+
+@router.get("/llm/gemini/models")
+def listar_modelos_gemini(
+    db: Session = Depends(get_db),
+    usuario: Usuario = Depends(usuario_atual),
+) -> dict:
+    """Lista os modelos Gemini disponíveis para a chave configurada.
+
+    HOTFIX 0.6.06: parity com a NVIDIA — acabou o campo de texto livre com um
+    default inválido (`gemini-3.8-flash`). A chave do Google é passada como
+    query param (`?key=`), que é o esquema da Generative Language API; ela
+    fica no banco local e nunca é exposta ao frontend.
+
+    Filtra apenas modelos com `generateContent` (ignora embedding) e devolve os
+    ids **sem** o prefixo `models/`, ordenados.
+    """
+    import httpx
+
+    from backend.core.llm_router import provider_config
+
+    cfg = provider_config(db, "google", user_id_de(usuario))
+    if not cfg["api_key"]:
+        raise HTTPException(
+            status_code=400,
+            detail="API Key do Google não configurada — adicione-a antes de listar os modelos.",
+        )
+    try:
+        # trust_env=False: o backend destacado herda o ambiente do launcher e um
+        # proxy do sistema pendurava a consulta (hotfix 0.6.06).
+        with httpx.Client(timeout=30.0, trust_env=False) as client:
+            resposta = client.get(
+                GEMINI_MODELS_URL,
+                params={"key": cfg["api_key"]},
+                headers={"Accept": "application/json"},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Erro ao consultar o Google: {exc}") from exc
+    if resposta.status_code in (401, 403):
+        raise HTTPException(
+            status_code=502,
+            detail="O Google recusou a API key (HTTP "
+            f"{resposta.status_code}). Verifique a chave em Configurações.",
+        )
+    if resposta.status_code != 200:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Google respondeu {resposta.status_code}: {resposta.text[:200]}",
+        )
+    try:
+        dados = resposta.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="O Google devolveu uma resposta que não é JSON.") from exc
+    ids = sorted(
+        {
+            limpo
+            for limpo in (
+                str(m.get("id") or "").replace("models/", "", 1)
+                for m in (dados.get("data") or [])
+                if m.get("id") and _modelo_gemini_util(m)
+            )
+            if limpo
+        }
+    )
+    if not ids:
+        raise HTTPException(status_code=502, detail="O Google não devolveu nenhum modelo de texto para esta chave.")
+    modelo_atual = limpar_nome_modelo(cfg["model"])
+    return {
+        "models": ids,
+        "modelo_atual": modelo_atual,
+        "base_url": cfg["base_url"],
+        "modelo_atual_disponivel": modelo_atual in ids,
+    }
+
+
 @router.post("/testar-supabase")
 def testar_supabase(
     db: Session = Depends(get_db),

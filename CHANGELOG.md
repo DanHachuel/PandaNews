@@ -2,6 +2,18 @@
 
 Todas as versões publicadas são registradas aqui antes do publish (regra em AGENTS.md). A etiqueta visual usa PATCH de dois dígitos (ex.: 0.1.00); o registry npm normaliza para a versão canônica (ex.: 0.1.0).
 
+## 0.6.06 (2026-11-27)
+
+- **HOTFIX — Google Gemini: listagem dinâmica e resiliência total**:
+  - **Endpoint novo** `GET /api/v1/configuracoes/llm/gemini/models` (paridade com a NVIDIA): consulta `https://generativelanguage.googleapis.com/v1beta/models?key={api_key}`, filtra apenas modelos com `generateContent` (ignora `embedContent`), remove o prefixo `models/` dos ids e devolve a lista limpa e ordenada. A consulta nasce com `trust_env=False` — o backend destacado herda o ambiente do launcher e um proxy do sistema pendurava a chamada. A chave fica no banco e nunca é exposta ao frontend
+  - **Frontend**: o campo "Modelo" do Gemini deixou de ser `<input>` de texto e passou a `<select>` dinâmico, com a lista do endpoint novo, botão ↻ para actualizar e o fallback resiliente (mantém o modelo actual se a lista não o trouxer)
+  - **Default corrigido**: `gemini-3.8-flash` não existe no catálogo e forçava o utilizador a adivinhar o nome — o default passou a `gemini-1.5-flash`
+  - **Thinking desligado**: o payload enviado ao endpoint OpenAI-compatível do Gemini leva `"reasoning_effort": "none"`. O "thinking" activo por omissão era o que estourava o tempo de leitura
+  - **Retry com backoff**: até 3 tentativas para 503/429 (`STATUS_RETRY_GEMINI`), com espera exponencial de 1s → 2s → 4s via `asyncio.sleep`. Cada tentativa é registada no log. Esgotadas, a mensagem é exactamente *"O Google Gemini está com alta demanda no momento. Tente novamente mais tarde ou escolha outro modelo."*
+  - **Async**: `gerar_texto`/`chamar_provedor` passaram a ser `async` (o retry precisa de `await`); `pipeline.py` cria o event loop da própria chamada com `asyncio.run` (corre dentro de uma thread do scheduler). A ponte `_resolver()` garante que dublês síncronos injectados em testes continuem a funcionar
+- **Testes** (`backend/tests/test_llm_fallback.py`): 10 verificações novas — catálogo do Gemini com embedding filtrado e `models/` removido, chave em `?key=`, `trust_env=False` na consulta, `reasoning_effort='none'` no payload, 503 esgotado a fazer exactamente 3 tentativas com backoff `[1, 2]` e a mensagem própria, e 503→200 a recuperar na 2ª tentativa
+- Sem alteração de comportamento da NVIDIA — o retry é específico do Gemini
+
 ## 0.6.04 (2026-11-27)
 
 - **HOTFIX — resiliência da API da NVIDIA (timeout e proxy do sistema)**: o backend falhava com `httpx.ReadTimeout` ao contactar a NVIDIA. Duas causas, ambas corrigidas em `backend/core/llm_router.py`, que passa a ter um cliente único (`cliente_http()`):

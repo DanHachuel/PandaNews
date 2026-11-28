@@ -20,6 +20,8 @@ o próximo provedor da lista é acionado imediatamente. Nada escapa.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from urllib.parse import urlsplit, urlunsplit
 
@@ -158,9 +160,23 @@ def provider_config(db, provider: str, user_id: str = "") -> dict:
     }
 
 
+async def _resolver(valor):
+    """Aguarda se for awaitable; devolve o valor caso contrário.
+
+    HOTFIX 0.6.06: ``gerar_texto`` passou a ser async por causa do retry do
+    Gemini, mas os testes (e qualquer integração antiga) injectam dublês
+    **síncronos** de ``chamar_provedor``. Sem esta ponte, um dublê sincrono
+    devolvia um tuple e o ``await`` estourava com "object tuple can't be used
+    in 'await' expression".
+    """
+    if inspect.isawaitable(valor):
+        return await valor
+    return valor
+
+
 # ---------------------------------------------------------- chamada ao provedor
 
-def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_id: str = "") -> tuple[str, str]:
+async def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_id: str = "") -> tuple[str, str]:
     """Uma chamada de chat completion no provedor. Levanta em caso de erro.
 
     Cópia da estrutura do Thunderbolt: POST HTTP direto no endpoint
@@ -188,6 +204,19 @@ def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_id: st
         "temperature": 0.7,
         "max_tokens": max_tokens,
     }
+    # HOTFIX 0.6.06: o endpoint OpenAI-compatível do Gemini activa o "thinking"
+    # (raciocínio) por omissão e isso estoura o tempo de leitura. Forçar
+    # `reasoning_effort: none` devolve a resposta imediata.
+    if provider == "google":
+        payload["reasoning_effort"] = "none"
+
+    # HOTFIX 0.6.06: retry com backoff exponencial para o Gemini. A API do
+    # Google responde 503/429 em picos de demanda ("high demand") e othinking
+    # já foi desligado no payload; sem retry, a primeira resposta 503 virava
+    # falha de geração. Até MAX_TENTATIVAS provedor-specificas, esperando
+    # 1s → 2s → 4s (asyncio.sleep, async por natureza).
+    if provider == "google":
+        return await _chamar_com_retry(cfg, endpoint, modelo, payload, max_tokens)
 
     # HOTFIX 0.6.01: cliente com timeout de 300s e trust_env=False — o backend
     # destacado herda o ambiente do launcher e um proxy do sistema pendurava a
@@ -197,17 +226,92 @@ def chamar_provedor(db, provider: str, prompt: str, max_tokens: int, user_id: st
         resposta.raise_for_status()
         dados = resposta.json()
 
+    return _texto_da_resposta(dados, cfg, modelo, provider)
+
+
+async def _chamar_com_retry(
+        cfg: dict,
+        endpoint: str,
+        modelo: str,
+        payload: dict,
+        max_tokens: int,
+    ) -> tuple[str, str]:
+    """Chamada ao Gemini com até MAX_TENTATIVAS tentativas (429/503).
+
+    Backoff exponencial — 1s, 2s, 4s (``ESPERA_BASE * 2 ** tentativa``). Cada
+    tentativa é registada, para que o log mostre o esforço antes de desistir.
+    Esgotadas as tentativas, levanta ``RuntimeError`` com a mensagem própria
+    (o fallback do ``gerar_texto`` trata o resto).
+    """
+    nome = NOMES_PROVEDORES.get("google", "google")
+    with cliente_http() as client:
+        for tentativa in range(MAX_TENTATIVAS_GEMINI):
+            try:
+                resposta = client.post(
+                    endpoint, headers=_headers(cfg["api_key"]), json=payload
+                )
+            except httpx.HTTPError as exc:  # rede/timeout: não é 503, segue o fallback
+                raise RuntimeError(f"{nome}: erro de rede ({exc})") from exc
+
+            if resposta.status_code in STATUS_RETRY_GEMINI:
+                if tentativa + 1 < MAX_TENTATIVAS_GEMINI:
+                    espera = ESPERA_BASE_SEGUNDOS * (2 ** tentativa)
+                    logger.warning(
+                        "%s devolveu HTTP %s (%s) — tentativa %d de %d, nova tentativa em %ds...",
+                        nome,
+                        resposta.status_code,
+                        resposta.text[:160],
+                        tentativa + 1,
+                        MAX_TENTATIVAS_GEMINI,
+                        espera,
+                    )
+                    await asyncio.sleep(espera)
+                    continue
+                logger.error(
+                    "%s devolveu HTTP %s em todas as %d tentativas (%s).",
+                    nome,
+                    resposta.status_code,
+                    MAX_TENTATIVAS_GEMINI,
+                    resposta.text[:160],
+                )
+                raise RuntimeError(MENSAGEM_GEMINI_INDISPONIVEL)
+
+            if resposta.status_code >= 400:
+                resposta.raise_for_status()
+            dados = resposta.json()
+            return _texto_da_resposta(dados, cfg, modelo, "google")
+
+    raise RuntimeError(MENSAGEM_GEMINI_INDISPONIVEL)
+
+
+def _texto_da_resposta(dados: dict, cfg: dict, modelo: str, provider: str) -> tuple[str, str]:
+    """Extrai o conteúdo da resposta OpenAI-compatível (ou levanta)."""
     texto = ""
     escolhas = dados.get("choices") or []
     if escolhas:
         texto = (escolhas[0].get("message") or {}).get("content") or ""
     if not texto:
         raise RuntimeError(f"{NOMES_PROVEDORES.get(provider, provider)}: resposta sem conteúdo.")
-
     return texto, modelo or str(dados.get("model") or cfg["model"])
 
 
-def gerar_texto(db, prompt: str, max_tokens: int = 1024, user_id: str = "") -> tuple[str, str]:
+# Status que a API do Google devolve em pico de demanda e que fazem sentido
+# repetir: 503 (Service Unavailable) e 429 (demasiados pedidos).
+STATUS_RETRY_GEMINI = frozenset({429, 503})
+
+# Fora do try/except do fallback: a mensagem que o utilizador vê quando as
+# tentativas do Gemini se esgotam (hotfix 0.6.06).
+MENSAGEM_GEMINI_INDISPONIVEL = (
+    "O Google Gemini está com alta demanda no momento. Tente novamente mais tarde "
+    "ou escolha outro modelo."
+)
+
+# Retry do Gemini (hotfix 0.6.06): 3 tentativas, backoff exponencial 1s, 2s, 4s.
+MAX_TENTATIVAS_GEMINI = 3
+ESPERA_BASE_SEGUNDOS = 1
+
+
+async def gerar_texto(db, prompt: str, max_tokens: int = 1024, user_id: str = "") -> tuple[str, str]:
     """Gera texto com fallback ordenado. Retorna (texto, provedor_que_respondeu).
 
     Fallback implacável: capture ``Exception`` — não importa se é HTTP 404/410
@@ -226,7 +330,7 @@ def gerar_texto(db, prompt: str, max_tokens: int = 1024, user_id: str = "") -> t
         nome_proximo = NOMES_PROVEDORES.get(proximo, proximo) if proximo else "nenhum provedor"
 
         try:
-            texto, modelo = chamar_provedor(db, provider, prompt, max_tokens, user_id)
+            texto, modelo = await _resolver(chamar_provedor(db, provider, prompt, max_tokens, user_id))
             logger.info("LLM: %s respondeu (modelo %s)", nome, modelo)
             # Banco/UI rotulam o provedor do Gemini como "gemini" (id de exibição,
             # não o id interno "google") — mantido desde a 0.4.05.

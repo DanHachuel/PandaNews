@@ -16,6 +16,7 @@ Cobre exatamente o que a correção promete:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -136,7 +137,7 @@ class _Capturador(logging.Handler):
 llm_router.logger.addHandler(_Capturador())
 llm_router.logger.setLevel(logging.INFO)
 
-texto, provedor = llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia")
+texto, provedor = asyncio.run(llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia"))
 
 check(provedor == "gemini", "NVIDIA com 410 -> o Gemini assume (provedor devolvido: gemini)")
 check("noticia gerada pelo gemini" in texto, "o texto devolvido é o do Gemini, não uma exceção")
@@ -155,7 +156,7 @@ def _chamar_todos_falham(db, provider, prompt, max_tokens, user_id=""):
 
 llm_router.chamar_provedor = _chamar_todos_falham
 try:
-    llm_router.gerar_texto(_db_com_chaves(), "prompt")
+    asyncio.run(llm_router.gerar_texto(_db_com_chaves(), "prompt"))
     check(False, "todos os provedores falhando devolve RuntimeError")
 except RuntimeError as exc:
     check(
@@ -267,7 +268,7 @@ llm_router.httpx.Client = _ClientE2E
 
 registros.clear()
 
-texto_e2e, provedor_e2e = llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia")
+texto_e2e, provedor_e2e = asyncio.run(llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia"))
 
 check(provedor_e2e == "gemini", "E2E HTTP: NVIDIA 410 -> Gemini assume (provedor: gemini)")
 check("titulo" in texto_e2e, "E2E HTTP: o conteúdo devolvido é o do Gemini (JSON utilizável)")
@@ -366,7 +367,7 @@ class _ClientCapturador:
 
 llm_router.httpx.Client = _ClientCapturador
 
-texto_hotfix, modelo_hotfix = llm_router.chamar_provedor(db_prefixada, "nvidia", "escreva uma noticia", 64)
+texto_hotfix, modelo_hotfix = asyncio.run(llm_router.chamar_provedor(db_prefixada, "nvidia", "escreva uma noticia", 64))
 
 payload_hotfix = payloads_enviados[-1]
 check(
@@ -523,7 +524,7 @@ class _ClientQueCapturaKwargs:
 
 
 llm_router.httpx.Client = _ClientQueCapturaKwargs
-llm_router.chamar_provedor(_db_com_chaves(), "nvidia", "escreva", 64)
+asyncio.run(llm_router.chamar_provedor(_db_com_chaves(), "nvidia", "escreva", 64))
 
 check(
     len(kwargs_cliente) > 0 and kwargs_cliente[-1].get("trust_env") is False,
@@ -559,7 +560,7 @@ class _ClientTimeout:
 
 llm_router.httpx.Client = _ClientTimeout
 registros.clear()
-texto_timeout, provedor_timeout = llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia")
+texto_timeout, provedor_timeout = asyncio.run(llm_router.gerar_texto(_db_com_chaves(), "escreva uma noticia"))
 check(provedor_timeout == "gemini", "timeout na NVIDIA -> o Gemini assume a geração")
 check(
     any("Timeout na NVIDIA (" in m and "Acionando Google Gemini" in m for m in registros),
@@ -578,6 +579,183 @@ check(
 )
 
 llm_router.httpx.Client = _ClientQueCapturaKwargs
+
+
+# --------------------- 7) HOTFIX 0.6.06 — Gemini: listagem dinâmica + retry
+
+# 7a) GET /configuracoes/llm/gemini/models filtra embedding e limpa "models/"
+class _ClientGetFake:
+    """Intercepta o GET ao catálogo do Google e regista o que foi pedido."""
+
+    def __init__(self, *a, **k) -> None:
+        self.kwargs = k
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, url, **kw):
+        pedidos_gemini.append({"url": url, "params": kw.get("params"), "kwargs": self.kwargs})
+        return _RespostaHttp(
+            200,
+            {
+                "data": [
+                    {"id": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"id": "models/gemini-1.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"id": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                    {"id": "models/embedding-gecko-003", "supportedGenerationMethods": ["embedContent"]},
+                ]
+            },
+        )
+
+
+pedidos_gemini: list[dict] = []
+_db_gemini = FakeDB({"google_api_key": "go-test", "google_model": "gemini-1.5-flash"})
+_httpx_client_original = llm_router.httpx.Client
+llm_router.httpx.Client = _ClientGetFake
+try:
+    catalogo_gemini = configuracoes.listar_modelos_gemini(_db_gemini, _UtilizadorFalso())
+finally:
+    llm_router.httpx.Client = _httpx_client_original
+
+check(
+    catalogo_gemini.get("models") == ["gemini-1.5-flash", "gemini-2.0-flash"],
+    f"gemini/models: embedding filtrado, prefixo 'models/' removido e lista ordenada — obtido: {catalogo_gemini.get('models')}",
+)
+check(
+    pedidos_gemini and pedidos_gemini[0]["params"] == {"key": "go-test"},
+    f"gemini/models: a chave vai em ?key= (esquema da Google) — obtido: {pedidos_gemini[:1]}",
+)
+check(
+    pedidos_gemini and pedidos_gemini[0]["kwargs"].get("trust_env") is False,
+    "gemini/models: consulta ao catálogo também nasce com trust_env=False (sem proxy do sistema)",
+)
+
+# 7b) payload do Gemini com reasoning_effort: none
+payloads_gemini: list[dict] = []
+
+
+class _ClientPayloadGemini:
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        payloads_gemini.append(json)
+        return _RespostaHttp(
+            200,
+            {"choices": [{"message": {"content": "ok"}}], "model": (json or {}).get("model", "")},
+        )
+
+
+llm_router.httpx.Client = _ClientPayloadGemini
+asyncio.run(llm_router.chamar_provedor(_db_gemini, "google", "escreva", 64))
+check(
+    payloads_gemini and payloads_gemini[-1].get("reasoning_effort") == "none",
+    f"gemini: payload leva reasoning_effort='none' (thinking desligado) — obtido: {payloads_gemini[-1] if payloads_gemini else None}",
+)
+
+# 7c) retry com backoff: 503 em todas as tentativas -> 3 chamadas e a mensagem própria
+tentativas_gemini: list[int] = []
+
+
+class _Client503:
+    """Sempre 503 — força o esgotamento das MAX_TENTATIVAS_GEMINI tentativas."""
+
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        tentativas_gemini.append(1)
+        return _RespostaHttp(503, {"error": {"message": "high demand"}})
+
+
+_SLEEP_ORIGINAL = llm_router.asyncio.sleep
+
+
+async def _sleep_falso(segundos):
+    esperas_gemini.append(segundos)
+
+
+llm_router.httpx.Client = _Client503
+esperas_gemini: list[float] = []
+llm_router.asyncio.sleep = _sleep_falso  # type: ignore[assignment]
+try:
+    try:
+        asyncio.run(llm_router.chamar_provedor(_db_gemini, "google", "escreva", 64))
+        levantou = False
+        msg = ""
+    except RuntimeError as exc:
+        levantou = True
+        msg = str(exc)
+finally:
+    llm_router.asyncio.sleep = _SLEEP_ORIGINAL  # type: ignore[assignment]
+    llm_router.httpx.Client = _httpx_client_original
+
+check(levantou, "gemini: 503 esgotado levanta RuntimeError (não silencia)")
+check(
+    msg == llm_router.MENSAGEM_GEMINI_INDISPONIVEL,
+    f"gemini: mensagem exacta pedida — obtido: {msg!r}",
+)
+check(
+    len(tentativas_gemini) == llm_router.MAX_TENTATIVAS_GEMINI,
+    f"gemini: {llm_router.MAX_TENTATIVAS_GEMINI} tentativas feitas antes de desistir — obtido: {len(tentativas_gemini)}",
+)
+check(
+    esperas_gemini == [1, 2],
+    f"gemini: backoff exponencial 1s, 2s (sem espera após a última) — obtido: {esperas_gemini}",
+)
+
+# 7d) 503 na 1ª e 200 na 2ª -> recupera sem esgotar tentativas
+estado_503 = {"n": 0}
+
+
+class _Client503Depois200:
+    def __init__(self, *a, **k) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, endpoint, headers=None, json=None):
+        estado_503["n"] += 1
+        if estado_503["n"] == 1:
+            return _RespostaHttp(503, {"error": {"message": "high demand"}})
+        return _RespostaHttp(
+            200, {"choices": [{"message": {"content": "noticia do gemini"}}], "model": "gemini-1.5-flash"}
+        )
+
+
+llm_router.httpx.Client = _Client503Depois200
+esperas_gemini = []
+llm_router.asyncio.sleep = _sleep_falso  # type: ignore[assignment]
+try:
+    texto_retry, modelo_retry = asyncio.run(
+        llm_router.chamar_provedor(_db_gemini, "google", "escreva", 64)
+    )
+finally:
+    llm_router.asyncio.sleep = _SLEEP_ORIGINAL  # type: ignore[assignment]
+    llm_router.httpx.Client = _httpx_client_original
+
+check(estado_503["n"] == 2, f"gemini: 503 seguido de 200 recupera na 2ª tentativa — obtido: {estado_503['n']}")
+check(texto_retry == "noticia do gemini", "gemini: conteúdo devolvido depois do retry")
+check(esperas_gemini == [1], f"gemini: só uma espera (1s) entre a falha e a recuperação — obtido: {esperas_gemini}")
 
 
 # ------------------------------------------------------------- veredicto

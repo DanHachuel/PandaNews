@@ -47,5 +47,8 @@ DEFAULT_LLM_BASE_URLS = {
 # contra https://integrate.api.nvidia.com/v1/models).
 DEFAULT_LLM_MODELS = {
     "nvidia": "mistralai/mistral-large-2-instruct",
-    "google": "gemini-3.8-flash",
+    # HOTFIX 0.6.06: `gemini-3.8-flash` não existe no catálogo — obrigava o
+    # utilizador a adivinhar o nome no campo de texto livre. O select dinâmico
+    # (GET /configuracoes/llm/gemini/models) passa a listar os modelos reais.
+    "google": "gemini-1.5-flash",
 }

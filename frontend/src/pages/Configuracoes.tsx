@@ -130,6 +130,23 @@ export function Configuracoes() {
   const modeloForaDoCatalogo =
     modelosData?.modelo_atual_disponivel === false && modelosNvidia.length > 0;
 
+  // HOTFIX 0.6.06: parity com a NVIDIA — o Gemini também passa a ter select
+  // dinâmico (o campo de texto livre com `gemini-3.8-flash` obrigava a adivinhar).
+  const {
+    data: modelosGemini,
+    isFetching: carregandoGemini,
+    refetch: recarregarGemini,
+  } = useQuery({
+    queryKey: ['gemini-models'],
+    queryFn: () =>
+      apiGet<{ models: string[]; modelo_atual?: string; modelo_atual_disponivel?: boolean }>(
+        '/configuracoes/llm/gemini/models',
+      ),
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+  });
+  const listaGemini = Array.from(new Set(modelosGemini?.models ?? []));
+
   const verSchema = useMutation({
     mutationFn: () => apiGet<{ sql: string }>('/configuracoes/schema-supabase'),
     onSuccess: (d) => setSchemaSql(d.sql),
@@ -280,8 +297,47 @@ export function Configuracoes() {
             <Field label="Base URL">
               <input className={inputClass} value={form.google_base_url} onChange={(e) => setForm({ ...form, google_base_url: e.target.value })} />
             </Field>
-            <Field label="Modelo">
-              <input className={inputClass} value={form.google_model} onChange={(e) => setForm({ ...form, google_model: e.target.value })} />
+            <Field
+              label="Modelo"
+              hint={
+                listaGemini.length > 0
+                  ? `${listaGemini.length} modelos disponíveis para sua chave Google`
+                  : 'Lista carregada dinamicamente do Google Gemini'
+              }
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  className={inputClass}
+                  value={form.google_model}
+                  onChange={(e) => setForm({ ...form, google_model: e.target.value })}
+                  disabled={carregandoGemini}
+                >
+                  {carregandoGemini && <option value="">Carregando modelos…</option>}
+                  {/* Fallback resiliente: mantém o modelo atual se a lista não o trouxer */}
+                  {form.google_model && !listaGemini.includes(form.google_model) && (
+                    <option value={form.google_model}>{form.google_model} (atual)</option>
+                  )}
+                  {listaGemini.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="secondary"
+                  onClick={() => recarregarGemini()}
+                  disabled={carregandoGemini}
+                  title="Atualizar lista do Google"
+                >
+                  ↻
+                </Button>
+              </div>
+              {!carregandoGemini && listaGemini.length === 0 && (
+                <p className="mt-2 text-xs text-amber-500">
+                  Lista indisponível (chave não configurada ou Google fora do ar) — o modelo atual é mantido.
+                  Configure a API key e clique em ↻ para buscar.
+                </p>
+              )}
             </Field>
             <div className="flex items-end gap-2">
               <Button variant="secondary" onClick={() => testar.mutate('google')} disabled={testar.isPending}>

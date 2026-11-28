@@ -7,6 +7,7 @@ fotojornalística via Gemini → status rascunho. Cada etapa registra logs
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -208,9 +209,14 @@ def gerar_noticia(blog_id: int) -> Noticia | None:
 
         # 3. Redação via LLM (fallback NVIDIA -> Gemini) — teto alto p/ diretriz
         # AdSense (mínimo 1500 palavras). As chaves do LLM são do DONO do blog.
+        # HOTFIX 0.6.06: `gerar_texto` é async (retry do Gemini com asyncio.sleep)
+        # e o pipeline corre dentro de uma thread do scheduler — `asyncio.run`
+        # cria o event loop da própria chamada, sem vazar loop entre threads.
         try:
-            resposta, provedor = llm_router.gerar_texto(
-                db, _prompt_redacao(blog, item), max_tokens=4000, user_id=blog.user_id or ""
+            resposta, provedor = asyncio.run(
+                llm_router.gerar_texto(
+                    db, _prompt_redacao(blog, item), max_tokens=4000, user_id=blog.user_id or ""
+                )
             )
         except Exception as exc:  # noqa: BLE001
             _log(db, blog.id, "redacao", "erro", f"Falha na redação: {exc}")
@@ -275,8 +281,8 @@ def regenerar_noticia(noticia_id: int) -> Noticia | None:
             blog,
             {"titulo": noticia.fonte_titulo, "resumo": noticia.resumo or noticia.corpo[:300], "link": noticia.fonte_url},
         )
-        resposta, provedor = llm_router.gerar_texto(
-            db, prompt, max_tokens=4000, user_id=noticia.user_id or ""
+        resposta, provedor = asyncio.run(
+            llm_router.gerar_texto(db, prompt, max_tokens=4000, user_id=noticia.user_id or "")
         )
         dados = _parse_resposta_llm(resposta)
 
