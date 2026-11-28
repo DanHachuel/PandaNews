@@ -9,8 +9,13 @@ Todas as versões publicadas são registradas aqui antes do publish (regra em AG
 - `backend/app/routers/llm.py` + `backend/app/schemas.py`: o endpoint `POST /api/v1/llm/test` passa a aceitar os **parâmetros atuais** no corpo (`api_key`, `model`, `base_url`, todos opcionais) e grava-os antes de testar — o banco atualizado deixa de ser pré-requisito. A gravação segue o mesmo contrato do `PUT /configuracoes`: vazio não apaga segredo, chave composta `(user_id, chave)` e o id do modelo sai limpo (Google: id técnico do catálogo; NVIDIA: sem o prefixo `nvidia_nim/`)
 - `backend/tests/test_llm_test_params.py` (novo, 16 verificações): override gravado antes do teste, payload HTTP **real** capturado no fio com o modelo que estava na tela, ausência de override a deixar o banco intacto e sem commit, vazio a não apagar segredo, nome sujo do Google gravado como id técnico, override de base URL a apontar o teste ao endpoint novo, e o payload antigo `{provider}` continuando aceite — o caminho completo do botão, sem rede e sem servidor
 - A chamada continua mínima (`max_tokens=1`): o teste continua a ser um teste de conexão real, não uma listagem de modelos
-- **Publicação**: esta versão cobre também o conteúdo da 0.6.07 (`normalizar_modelo_google`, listagem dinâmica do Gemini), que ficou commitado sem publicação — o `latest` do registry salta de 0.6.06 diretamente para 0.6.08, e a nota fica registrada aqui para não haver versão fantasma
+- **Publicação** (nota corrigida pela 0.6.09): esta versão cobre também o conteúdo da 0.6.07 (`normalizar_modelo_google`, listagem dinâmica do Gemini), que na altura do commit ainda não estava no registry. Entre o commit e o dispatch, outra sessão publicou a 0.6.07 (canónico 0.6.7) — o histórico real do `latest` é 0.6.06 → 0.6.7 (0.6.07) → 0.6.8 (0.6.08), sem versão fantasma
 - Sem alteração em `scripts/`, no launcher nem no comportamento da geração — o teste é só um teste
+
+## 0.6.09 (2026-11-28)
+
+- **Correcção de registo**: a nota de publicação da 0.6.08 afirmava que o `latest` saltaria de 0.6.06 para 0.6.08 porque a 0.6.07 "ficou commitado sem publicação". Entre o commit e o dispatch da 0.6.08, outra sessão publicou a 0.6.07 (canónico 0.6.7) — a nota ficou inexacta. O histórico real fica: 0.6.06 → 0.6.7 (0.6.07) → 0.6.8 (0.6.08) → 0.6.9 (esta)
+- Nenhum código muda — apenas este CHANGELOG e o bump de versão (regra do AGENTS.md: nenhuma alteração com push fica sem registo)
 
 ## 0.6.07 (2026-11-28)
 
