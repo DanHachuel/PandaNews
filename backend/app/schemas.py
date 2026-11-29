@@ -19,6 +19,11 @@ class BlogIn(BaseModel):
     estilo_editorial: str = ""
     frequencia_horas: int = Field(default=6, ge=1, le=168)
     status: str = "ativo"
+    # HOTFIX 0.6.11: conexão WordPress própria do blog (opcional, multi-blogs)
+    wordpress_url: Optional[str] = None
+    wordpress_user: Optional[str] = None
+    wordpress_app_password: Optional[str] = None
+    wordpress_category_id: Optional[int] = None
 
 
 class BlogPatch(BaseModel):
@@ -29,6 +34,11 @@ class BlogPatch(BaseModel):
     estilo_editorial: Optional[str] = None
     frequencia_horas: Optional[int] = Field(default=None, ge=1, le=168)
     status: Optional[str] = None
+    wordpress_url: Optional[str] = None
+    wordpress_user: Optional[str] = None
+    # vazio/não enviado NÃO apaga a senha salva (convenção do PUT /configuracoes)
+    wordpress_app_password: Optional[str] = None
+    wordpress_category_id: Optional[int] = None
 
 
 class NoticiaPatch(BaseModel):

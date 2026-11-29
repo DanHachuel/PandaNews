@@ -43,6 +43,14 @@ class Blog(Base):
     estilo_editorial: Mapped[str] = mapped_column(Text, default="")
     frequencia_horas: Mapped[int] = mapped_column(default=6)
     status: Mapped[str] = mapped_column(String(20), default="ativo")  # ativo | pausado
+    # HOTFIX 0.6.11: conexão WordPress PRÓPRIA de cada blog (multi-blogs) —
+    # acaba o credencial global em `configuracoes` que forçava todos os blogs
+    # a publicar no mesmo site. `wordpress_app_password` fica no banco local
+    # e NUNCA sai no GET (a UI vê apenas flags — ver blogs.blog_to_dict).
+    wordpress_url: Mapped[str] = mapped_column(Text, default="")
+    wordpress_user: Mapped[str] = mapped_column(Text, default="")
+    wordpress_app_password: Mapped[str] = mapped_column(Text, default="")
+    wordpress_category_id: Mapped[int | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
 
@@ -185,10 +193,18 @@ def _migrate() -> None:
             conn.execute(text("ALTER TABLE noticias ADD COLUMN user_id VARCHAR(200) DEFAULT ''"))
         conn.execute(text("UPDATE noticias SET user_id = :dono WHERE user_id = '' OR user_id IS NULL"), {"dono": dono})
 
-        # --- blogs: user_id ---
+        # --- blogs: user_id + colunas WordPress por blog (0.6.11) ---
         colunas_blogs = [row[1] for row in conn.execute(text("PRAGMA table_info(blogs)"))]
         if "user_id" not in colunas_blogs:
             conn.execute(text("ALTER TABLE blogs ADD COLUMN user_id VARCHAR(200) DEFAULT ''"))
+        for coluna, ddl in (
+            ("wordpress_url", "TEXT DEFAULT ''"),
+            ("wordpress_user", "TEXT DEFAULT ''"),
+            ("wordpress_app_password", "TEXT DEFAULT ''"),
+            ("wordpress_category_id", "INTEGER"),
+        ):
+            if coluna not in colunas_blogs:
+                conn.execute(text(f"ALTER TABLE blogs ADD COLUMN {coluna} {ddl}"))
         conn.execute(text("UPDATE blogs SET user_id = :dono WHERE user_id = '' OR user_id IS NULL"), {"dono": dono})
 
         # --- configuracoes: PK composta (user_id, chave) ---
@@ -207,6 +223,48 @@ def _migrate() -> None:
             ), {"dono": dono})
             conn.execute(text("DROP TABLE configuracoes"))
             conn.execute(text("ALTER TABLE configuracoes_nova RENAME TO configuracoes"))
+
+        # --- HOTFIX 0.6.11: credencial WordPress global -> primeiro blog ---
+        # O credencial vivia em `configuracoes` (chaves wordpress_*) e forçava
+        # todos os blogs ao mesmo site. Agora cada blog tem as suas colunas:
+        # copiamos o que está salvo para o blog mais antigo do dono (perda
+        # zero para quem já usava) e removemos as chaves globais.
+        globais = {
+            chave: valor
+            for chave, valor in conn.execute(
+                text(
+                    "SELECT chave, valor FROM configuracoes "
+                    "WHERE chave IN ('wordpress_url', 'wordpress_user', 'wordpress_app_password') "
+                    "AND (user_id = :dono OR user_id = '') AND valor <> ''"
+                ),
+                {"dono": dono},
+            ).all()
+        }
+        if globais:
+            primeiro_blog = conn.execute(
+                text("SELECT id FROM blogs WHERE user_id = :dono ORDER BY id ASC LIMIT 1"),
+                {"dono": dono},
+            ).first()
+            if primeiro_blog is not None:
+                blog_id = primeiro_blog[0]
+                tem_propria = conn.execute(
+                    text("SELECT wordpress_url FROM blogs WHERE id = :id"), {"id": blog_id}
+                ).scalar()
+                if not tem_propria:  # não sobrescrever credencial já migrada
+                    for chave, valor in globais.items():
+                        # URL entra sem barra final — mesmo formato dos endpoints
+                        if chave == "wordpress_url":
+                            valor = valor.rstrip("/")
+                        conn.execute(
+                            text(f"UPDATE blogs SET {chave} = :valor WHERE id = :id"),
+                            {"valor": valor, "id": blog_id},
+                        )
+            conn.execute(
+                text(
+                    "DELETE FROM configuracoes WHERE "
+                    "chave IN ('wordpress_url', 'wordpress_user', 'wordpress_app_password')"
+                )
+            )
 
         conn.commit()
 

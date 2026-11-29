@@ -72,6 +72,16 @@ def publicar_noticia(
         raise HTTPException(status_code=404, detail="Notícia não encontrada")
     if noticia.wordpress_post_id:
         raise HTTPException(status_code=400, detail="Já publicado no WordPress.")
+    # HOTFIX 0.6.11: a conexão WordPress é do blog da notícia (multi-blogs)
+    blog = db.scalars(select(Blog).where(Blog.id == noticia.blog_id, Blog.user_id == uid)).first()
+    if blog is not None and not wordpress_publisher.credenciais_blog_presentes(blog)["configurado"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"O blog \"{blog.nome}\" não tem Conexão WordPress configurada — "
+                "informe URL, usuário e Senha de Aplicativo em Blogs → Editar antes de publicar."
+            ),
+        )
     palavras = wordpress_publisher.contar_palavras(noticia.corpo)
     if palavras < wordpress_publisher.MINIMO_PALAVRAS_PUBLICACAO:
         raise HTTPException(

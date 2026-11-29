@@ -1,9 +1,15 @@
-"""Publicador WordPress (Fase 0.5.00).
+"""Publicador WordPress (Fase 0.5.00 / multi-blogs 0.6.11).
 
-Envia notícias aprovadas para um blog WordPress via REST API usando Basic Auth
-(usuário + Senha de Aplicativo gerada no painel do WP). Fluxo em 2 etapas:
-upload da imagem para /wp-json/wp/v2/media → criação do post em
-/wp-json/wp/v2/posts com featured_media e categoria.
+Envia notícias aprovadas para o WordPress **do próprio blog** via REST API
+usando Basic Auth (usuário + Senha de Aplicativo gerada no painel do WP).
+Fluxo em 2 etapas: upload da imagem para /wp-json/wp/v2/media → criação do
+post em /wp-json/wp/v2/posts com featured_media e categoria.
+
+HOTFIX 0.6.11: as credenciais eram GLOBAIS (tabela `configuracoes`) e
+forçavam todos os blogs a publicar no mesmo site. Agora vivem no próprio
+Blog (`wordpress_url`/`wordpress_user`/`wordpress_app_password`) — cada blog
+tem a sua conexão, e a migração em `database._migrate` trouxe o credencial
+antigo para o primeiro blog do dono.
 """
 from __future__ import annotations
 
@@ -15,29 +21,17 @@ from sqlalchemy import select
 
 from backend.core.config import IMAGES_DIR
 from backend.core.database import Blog
-from backend.core.llm_router import get_config
 
 logger = logging.getLogger("uvicorn.error.pandanews")
 
 MINIMO_PALAVRAS_PUBLICACAO = 300
 
 
-def _credenciais(db, user_id: str = "") -> dict:
-    url = get_config(db, "wordpress_url", user_id=user_id).rstrip("/")
-    user = get_config(db, "wordpress_user", user_id=user_id)
-    app_password = get_config(db, "wordpress_app_password", user_id=user_id)
-    if not (url and user and app_password):
-        raise RuntimeError(
-            "WordPress não configurado — informe URL, usuário e Senha de Aplicativo em Configurações → Integração WordPress."
-        )
-    return {"url": url, "user": user, "password": app_password}
-
-
-def credenciais_presentes(db, user_id: str = "") -> dict:
-    """Estado das credenciais para a UI (sem expor segredos)."""
-    url = get_config(db, "wordpress_url", user_id=user_id).rstrip("/")
-    user = get_config(db, "wordpress_user", user_id=user_id)
-    password = get_config(db, "wordpress_app_password", user_id=user_id)
+def credenciais_blog_presentes(blog: Blog) -> dict:
+    """Estado da conexão WordPress do blog para a UI (sem expor segredos)."""
+    url = (blog.wordpress_url or "").strip().rstrip("/")
+    user = (blog.wordpress_user or "").strip()
+    password = (blog.wordpress_app_password or "").strip()
     return {
         "configurado": bool(url and user and password),
         "url": url,
@@ -46,9 +40,19 @@ def credenciais_presentes(db, user_id: str = "") -> dict:
     }
 
 
-def testar_conexao(db, user_id: str = "") -> dict:
-    """GET /wp-json/wp/v2/users/me — valida URL + credenciais."""
-    cred = _credenciais(db, user_id)
+def _credenciais_blog(blog: Blog) -> dict:
+    cred = credenciais_blog_presentes(blog)
+    if not cred["configurado"]:
+        raise RuntimeError(
+            "Blog sem Conexão WordPress configurada — informe URL, usuário e "
+            "Senha de Aplicativo em Blogs → Editar este blog."
+        )
+    return {"url": cred["url"], "user": cred["user"], "password": blog.wordpress_app_password.strip()}
+
+
+def testar_conexao_blog(blog: Blog) -> dict:
+    """GET /wp-json/wp/v2/users/me — valida URL + credenciais do blog."""
+    cred = _credenciais_blog(blog)
     try:
         resp = httpx.get(
             f"{cred['url']}/wp-json/wp/v2/users/me",
@@ -169,7 +173,14 @@ def validar_conteudo(corpo: str) -> None:
 
 def publish_to_wordpress(db, noticia, user_id: str = "") -> dict:
     """Publica a notícia completa. Retorna {"post_id": int, "link": str}."""
-    cred = _credenciais(db, user_id)
+    # o blog tem de ser do mesmo dono da notícia
+    blog = db.scalars(
+        select(Blog).where(Blog.id == noticia.blog_id, Blog.user_id == (user_id or noticia.user_id))
+    ).first()
+    if blog is None:
+        raise RuntimeError("Blog da notícia não encontrado para este utilizador.")
+    # HOTFIX 0.6.11: credenciais do PRÓPRIO blog, não mais globais
+    cred = _credenciais_blog(blog)
     validar_conteudo(noticia.corpo)
     palavras = contar_palavras(noticia.corpo)
     if palavras < MINIMO_PALAVRAS_PUBLICACAO:
@@ -177,13 +188,9 @@ def publish_to_wordpress(db, noticia, user_id: str = "") -> dict:
             f"Texto com {palavras} palavras — mínimo de {MINIMO_PALAVRAS_PUBLICACAO} para publicar (diretriz AdSense)."
         )
 
-    # o blog tem de ser do mesmo dono da notícia
-    blog = db.scalars(
-        select(Blog).where(Blog.id == noticia.blog_id, Blog.user_id == (user_id or noticia.user_id))
-    ).first()
-    if blog is None:
-        raise RuntimeError("Blog da notícia não encontrado para este utilizador.")
-    categoria_id = resolver_categoria(cred, blog.tema if blog else "")
+    # categoria: ID fixo do blog (0.6.11) tem prioridade; senão cai no
+    # resolvedor por tema (comportamento desde a Fase 0.5.00)
+    categoria_id = blog.wordpress_category_id or resolver_categoria(cred, blog.tema)
 
     featured_media = None
     if noticia.imagem_url:

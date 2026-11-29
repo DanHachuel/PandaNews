@@ -26,8 +26,20 @@ create table if not exists public.blogs (
   estilo_editorial text not null default '',
   frequencia_horas integer not null default 6,
   status text not null default 'ativo',
+  -- HOTFIX 0.6.11: conexão WordPress própria de cada blog (multi-blogs)
+  wordpress_url text not null default '',
+  wordpress_user text not null default '',
+  wordpress_app_password text not null default '',
+  wordpress_category_id bigint,
   created_at timestamptz not null default now()
 );
+
+-- 0.6.11: bases Supabase já criadas antes do multi-blogs — colunas novas sem
+-- perder dados (o app password fica na coluna; o GET nunca a expõe).
+alter table public.blogs add column if not exists wordpress_url text not null default '';
+alter table public.blogs add column if not exists wordpress_user text not null default '';
+alter table public.blogs add column if not exists wordpress_app_password text not null default '';
+alter table public.blogs add column if not exists wordpress_category_id bigint;
 
 create table if not exists public.noticias (
   id bigint primary key generated always as identity,

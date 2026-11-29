@@ -30,6 +30,9 @@ export function Noticias() {
 
   const nomeBlog = (id: number) => blogs?.find((b) => b.id === id)?.nome ?? `Blog #${id}`;
 
+  // HOTFIX 0.6.11: publicar exige a Conexão WordPress do PRÓPRIO blog
+  const wpDoBlog = (id: number) => blogs?.find((b) => b.id === id)?.wordpress_configurado ?? false;
+
   const patch = useMutation({
     mutationFn: ({ id, body }: { id: number; body: Record<string, unknown> }) =>
       apiSend<Noticia>(`/noticias/${id}`, 'PATCH', body),
@@ -126,14 +129,25 @@ export function Noticias() {
                 {n.wordpress_post_id ? (
                   <Badge tone="blue">🌐 Publicado no WordPress</Badge>
                 ) : (
-                  <Button
-                    variant="secondary"
-                    onClick={() => publicar.mutate(n.id)}
-                    disabled={publicar.isPending}
-                    title="Enviar para o WordPress configurado (imagem + categoria)"
-                  >
-                    {publicandoId === n.id ? 'Publicando…' : '🌐 Publicar no WordPress'}
-                  </Button>
+                  <>
+                    <Button
+                      variant="secondary"
+                      onClick={() => publicar.mutate(n.id)}
+                      disabled={publicar.isPending || !wpDoBlog(n.blog_id)}
+                      title={
+                        wpDoBlog(n.blog_id)
+                          ? 'Enviar para o WordPress deste blog (imagem + categoria)'
+                          : 'Este blog ainda não tem Conexão WordPress — configure em Blogs → Editar'
+                      }
+                    >
+                      {publicandoId === n.id ? 'Publicando…' : '🌐 Publicar no WordPress'}
+                    </Button>
+                    {!wpDoBlog(n.blog_id) && (
+                      <span className="self-center text-xs text-amber-500">
+                        Configure a Conexão WordPress do blog (Blogs → Editar) para publicar.
+                      </span>
+                    )}
+                  </>
                 )}
                 {n.fonte_titulo && (
                   <Button variant="secondary" onClick={() => regenerar.mutate(n.id)} disabled={regenerar.isPending} title="Re-escrever a partir da fonte original">

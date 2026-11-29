@@ -15,6 +15,8 @@ router = APIRouter(prefix="/blogs", tags=["blogs"])
 
 
 def blog_to_dict(b: Blog) -> dict:
+    # HOTFIX 0.6.11: conexão WordPress por blog. A app password NUNCA sai no
+    # GET — só flags, no mesmo espírito do `_mask` das Configurações.
     return {
         "id": b.id,
         "nome": b.nome,
@@ -24,6 +26,11 @@ def blog_to_dict(b: Blog) -> dict:
         "estilo_editorial": b.estilo_editorial,
         "frequencia_horas": b.frequencia_horas,
         "status": b.status,
+        "wordpress_url": b.wordpress_url or "",
+        "wordpress_user": b.wordpress_user or "",
+        "wordpress_category_id": b.wordpress_category_id,
+        "wordpress_configurado": bool(b.wordpress_url and b.wordpress_user and b.wordpress_app_password),
+        "wordpress_password_configured": bool(b.wordpress_app_password),
         "created_at": b.created_at,
     }
 
@@ -67,6 +74,10 @@ def criar_blog(
     usuario: Usuario = Depends(usuario_atual),
 ) -> dict:
     uid = user_id_de(usuario)
+    # HOTFIX 0.6.11: campos de conexão WordPress (strip; vazio não cria lixo)
+    wp_url = (payload.wordpress_url or "").strip().rstrip("/")
+    wp_user = (payload.wordpress_user or "").strip()
+    wp_password = (payload.wordpress_app_password or "").strip()
     blog = Blog(
         user_id=uid,
         nome=payload.nome,
@@ -76,6 +87,10 @@ def criar_blog(
         estilo_editorial=payload.estilo_editorial,
         frequencia_horas=payload.frequencia_horas,
         status=payload.status,
+        wordpress_url=wp_url,
+        wordpress_user=wp_user,
+        wordpress_app_password=wp_password,
+        wordpress_category_id=payload.wordpress_category_id,
     )
     db.add(blog)
     db.add(Log(etapa="blog", status="sucesso", mensagem=f"Blog criado: {payload.nome}"))
@@ -99,9 +114,17 @@ def atualizar_blog(
     data = payload.model_dump(exclude_none=True)
     if "fontes_rss" in data:
         blog.fontes_rss = json.dumps([u.strip() for u in data.pop("fontes_rss") if u.strip()])
+    # HOTFIX 0.6.11: vazio na senha de aplicativo NÃO apaga a salva
+    # (convenção do PUT /configuracoes) — placeholder mascarado na UI.
+    if data.get("wordpress_app_password", None) is not None and not str(data["wordpress_app_password"]).strip():
+        data.pop("wordpress_app_password")
     for key, value in data.items():
         # user_id nunca vem do payload: muda de dono é privilégio do servidor
         if key != "user_id":
+            if key == "wordpress_url" and isinstance(value, str):
+                value = value.strip().rstrip("/")
+            if key in ("wordpress_user", "wordpress_app_password") and isinstance(value, str):
+                value = value.strip()
             setattr(blog, key, value)
     db.commit()
     db.refresh(blog)

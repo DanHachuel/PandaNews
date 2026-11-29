@@ -15,6 +15,13 @@ export interface Blog {
   estilo_editorial: string;
   frequencia_horas: number;
   status: string;
+  // HOTFIX 0.6.11: conexão WordPress própria do blog (multi-blogs). A app
+  // password NUNCA vem no GET — só as flags, para o placeholder mascarado.
+  wordpress_url: string;
+  wordpress_user: string;
+  wordpress_category_id: number | null;
+  wordpress_configurado: boolean;
+  wordpress_password_configured: boolean;
   created_at: string;
 }
 
@@ -97,13 +104,6 @@ export interface AutomacaoJob {
 export interface AutomacaoStatus {
   ativo: boolean;
   jobs: AutomacaoJob[];
-}
-
-export interface WordPressStatus {
-  configurado: boolean;
-  url: string;
-  user: string;
-  password_configured: boolean;
 }
 
 /** Estado do banco activo — 'SQLite local' ou 'Supabase conectado' (Fase 6). */

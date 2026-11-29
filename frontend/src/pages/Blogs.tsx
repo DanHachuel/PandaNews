@@ -19,6 +19,11 @@ const FORM_VAZIO = {
   fontes: '',
   estilo_editorial: '',
   frequencia_horas: 6,
+  // HOTFIX 0.6.11: conexão WordPress própria de cada blog
+  wordpress_url: '',
+  wordpress_user: '',
+  wordpress_app_password: '',
+  wordpress_category_id: '',
 };
 
 export function Blogs() {
@@ -74,6 +79,10 @@ export function Blogs() {
       fontes: blog.fontes_rss.join('\n'),
       estilo_editorial: blog.estilo_editorial,
       frequencia_horas: blog.frequencia_horas,
+      wordpress_url: blog.wordpress_url ?? '',
+      wordpress_user: blog.wordpress_user ?? '',
+      wordpress_app_password: '',
+      wordpress_category_id: blog.wordpress_category_id != null ? String(blog.wordpress_category_id) : '',
     });
     setStep(1);
     setErro('');
@@ -87,7 +96,7 @@ export function Blogs() {
   }
 
   function submeter() {
-    const payload = {
+    const payload: Record<string, unknown> = {
       nome: form.nome.trim(),
       tema: form.tema,
       regiao: form.regiao.trim() || 'Brasil',
@@ -99,6 +108,15 @@ export function Blogs() {
       setErro('Dê um nome ao blog.');
       return;
     }
+    // HOTFIX 0.6.11: conexão WordPress do blog — vazio não entra no payload
+    // (o PATCH não apaga a senha salva; placeholder mascarado na edição).
+    const wpUrl = form.wordpress_url.trim().replace(/\/+$/, '');
+    const wpUser = form.wordpress_user.trim();
+    if (wpUrl) payload.wordpress_url = wpUrl;
+    if (wpUser) payload.wordpress_user = wpUser;
+    if (form.wordpress_app_password.trim()) payload.wordpress_app_password = form.wordpress_app_password.trim();
+    const catId = form.wordpress_category_id.trim();
+    if (catId) payload.wordpress_category_id = Number(catId);
     salvar.mutate(payload);
   }
 
@@ -136,6 +154,10 @@ export function Blogs() {
               <div className="space-y-1 text-sm text-slate-500">
                 <div>📰 {b.fontes_rss.length} fonte(s) RSS</div>
                 <div>⏱️ a cada {b.frequencia_horas}h</div>
+                {/* HOTFIX 0.6.11: estado da conexão WordPress do blog */}
+                <div className={b.wordpress_configurado ? 'text-panda' : 'text-amber-500'}>
+                  {b.wordpress_configurado ? '🌐 WordPress configurado' : '🌐 WordPress não configurado'}
+                </div>
               </div>
               <div className="mt-4 flex items-center justify-end gap-2">
                 <Button variant="secondary" onClick={() => patchStatus.mutate({ id: b.id, status: b.status === 'ativo' ? 'pausado' : 'ativo' })}>
@@ -164,7 +186,7 @@ export function Blogs() {
             {/* Gradiente de Meta: etapas visíveis */}
             {!editando && (
               <div className="mb-5 flex gap-2 text-xs font-semibold">
-                {['Identidade', 'Fontes RSS', 'Estilo'].map((label, i) => (
+                {['Identidade', 'Fontes RSS', 'Estilo', 'WordPress'].map((label, i) => (
                   <div
                     key={label}
                     className={`rounded-full px-3 py-1 ${
@@ -235,6 +257,47 @@ export function Blogs() {
               </div>
             ) : null}
 
+            {editando || step === 4 ? (
+              <div className="mt-4 space-y-4">
+                {/* HOTFIX 0.6.11: cada blog publica no SEU WordPress */}
+                <Field label="URL do WordPress" hint="Ex.: https://seublog.com.br (sem barra no final)">
+                  <input
+                    className={inputClass}
+                    value={form.wordpress_url}
+                    onChange={(e) => setForm({ ...form, wordpress_url: e.target.value })}
+                    placeholder="https://seublog.com.br"
+                  />
+                </Field>
+                <Field label="Usuário do WordPress">
+                  <input
+                    className={inputClass}
+                    value={form.wordpress_user}
+                    onChange={(e) => setForm({ ...form, wordpress_user: e.target.value })}
+                    placeholder="admin"
+                  />
+                </Field>
+                <Field label="Senha de Aplicativo" hint="Gerada no painel do WordPress (Usuários → Perfil → Senhas de aplicativo). Deixe vazio para manter a atual.">
+                  <input
+                    type="password"
+                    className={inputClass}
+                    value={form.wordpress_app_password}
+                    onChange={(e) => setForm({ ...form, wordpress_app_password: e.target.value })}
+                    placeholder={editando?.wordpress_password_configured ? '•••• configurada — deixe vazio para manter' : 'Não configurada'}
+                  />
+                </Field>
+                <Field label="ID da categoria padrão (opcional)" hint="Se vazio, a categoria é resolvida pelo tema do blog (busca ou cria no WordPress).">
+                  <input
+                    type="number"
+                    min={1}
+                    className={inputClass}
+                    value={form.wordpress_category_id}
+                    onChange={(e) => setForm({ ...form, wordpress_category_id: e.target.value })}
+                    placeholder="Ex.: 12"
+                  />
+                </Field>
+              </div>
+            ) : null}
+
             {erro && <p className="mt-4 text-sm text-red-400">{erro}</p>}
 
             <div className="mt-6 flex justify-between gap-3">
@@ -243,7 +306,7 @@ export function Blogs() {
               ) : (
                 <span />
               )}
-              {!editando && step < 3 ? (
+              {!editando && step < 4 ? (
                 <Button onClick={() => setStep(step + 1)} disabled={!podeAvancar}>Avançar →</Button>
               ) : (
                 <Button onClick={submeter} disabled={salvar.isPending}>
