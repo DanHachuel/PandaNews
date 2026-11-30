@@ -2,6 +2,14 @@
 
 Todas as versões publicadas são registradas aqui antes do publish (regra em AGENTS.md). A etiqueta visual usa PATCH de dois dígitos (ex.: 0.1.00); o registry npm normaliza para a versão canônica (ex.: 0.1.0).
 
+## 0.6.12 (2026-11-30)
+
+- **README passa a descrever o comportamento real da 0.6.x**: sairam as afirmacoes erradas - "o terminal devolve o prompt" e "o backend sobrevive ao fechamento do terminal, **incluindo o Ctrl+C**". Desde a 0.6.02 o launcher tem ancora inquebravel (`setInterval` de ~24 dias) e o `Ctrl+C` cai em `encerrarSessao`, que mata o backend e libera as portas. Nova seccao **"Como encerrar o PandaNews"**, com **Parada normal** (`Ctrl+C` -> `Encerrando PandaNews...`, backend morto, portas livres) e **Parada forcada** (terminal fechado abruptamente -> backend continua em background *por design*, para nao interromper geracoes; encerra-se com `npx @danhachuel/pandanews kill` ou `pandanews kill`)
+- **`pandanews kill` com mensagem clara**: em vez de `PandaNews encerrado (N processo(s))`, passa a imprimir **`Instancia do PandaNews encerrada com sucesso. Portas liberadas.`** (tarefa opcional 3) - "encerrado" sozinho nao dizia ao utilizador se podia voltar a arrancar
+- **Correccao de um falso positivo do diagnostico de saida (0.6.02) - apanhada em E2E**: o `process.on('exit')` disparava em *qualquer* processo que importasse o `start.js`, e o `pandanews kill`/`version`/`help` terminam limpos. Resultado: cada kill imprimia `[pandanews] launcher encerrando com codigo 0` + uma stack que nao era inesperada nada. Agora o diagnostico so corre quando o processo e realmente o launcher (`launcherAtivo`, marcado por `manterLauncherVivo`) e a saida nao passou pelo `encerrarSessao`
+- **`encerrarSessao` validado em E2E real**: launcher subido pelo `bin/cli.js start` -> portas 8000/4030 abertas e lock presente -> `pandanews kill` -> **portas 8000 e 4030 liberadas e lock global limpo**. As tres accoes (fechar a UI, matar a arvore do backend, limpar o lock) ja estavam no codigo e continuam cobertas por 4 assercoes estaticas + 1 teste dinamico
+- **Testes** (`scripts/test-start-isolation.mjs`): 5 verificacoes novas - seccao "Como encerrar o PandaNews" existe, documenta `pandanews kill`, descreve a parada normal, **nao** afirma mais que o backend sobrevive ao Ctrl+C, e o diagnostico de saida fica restrito ao launcher
+
 ## 0.6.08 (2026-11-28)
 
 - **HOTFIX — o botão "Testar conexão" deixou de exigir o "Salvar configurações" antes**: testar a NVIDIA ou o Gemini com alterações na tela provava a chave/modelo que estavam no **banco**, não os que o utilizador acabou de escrever — e nada na tela explicava que era preciso salvar primeiro. Agora o clique em "Testar conexão" **salva as configurações em background** e só depois dispara o teste: um clique único, sempre com os valores que estão na tela

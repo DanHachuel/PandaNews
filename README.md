@@ -55,11 +55,32 @@ npx.cmd --yes --prefer-online @danhachuel/pandanews@latest
 
 Ainda assim, `npm install -g` evita o download repetido a cada execução e por isso é a via recomendada.
 
-### Se o terminal voltar ao prompt sozinho
+### Como encerrar o PandaNews
 
-O launcher é feito para **ficar de pé** depois da mensagem `Pressione Ctrl+C para encerrar o launcher` — o terminal só volta ao prompt quando você aperta Ctrl+C. A âncora é um timer do Node que nunca é liberado, e **não depende do `stdin`**, por isso funciona também em terminais remotos como o **MobaXterm**.
+**Parada normal (recomendada)** — pressione `Ctrl+C` no terminal onde o launcher está a correr. O launcher imprime `Encerrando PandaNews...`, mata o backend pela árvore de processos, fecha o servidor da UI (porta 4030) e limpa o lock global. O prompt volta e as portas ficam livres.
 
-Se, ainda assim, o prompt voltar **sem** você ter apertado Ctrl+C, a causa mais comum no Windows é o wrapper: o `npx` chama um `.cmd` intermediário e, se esse wrapper decidir que o comando terminou, o `npx` devolve o prompt mesmo com o processo filho vivo. Nesse caso, chame o launcher **directamente**, sem o `npx`:
+**Parada forçada (terminal fechado abruptamente)** — se fechar a janela do terminal sem apertar `Ctrl+C`, o backend **continua a correr em background**. É deliberado: gerações e agendamentos em andamento não devem ser interrompidos por um fecho acidental. Para o encerrar sem reiniciar a máquina:
+
+```
+npx @danhachuel/pandanews kill
+```
+
+ou, se estiver instalado globalmente:
+
+```
+pandanews kill
+```
+
+O comando lê o lock global `~/.pandanews/pandanews.pid`, encerra o backend e o launcher **por código** (sem abrir nenhuma janela de terminal) e limpa o lock.
+
+Ao iniciar uma nova versão, o launcher **encerra a instância anterior automaticamente** antes de subir — não é preciso matar à mão.
+
+> **Nota:** o launcher vive até você mandar parar. Depois de `Pressione Ctrl+C para encerrar o launcher` o terminal fica preso nessa mensagem — é o comportamento correcto desde a 0.6.02 (o launcher tinha uma âncora do Event Loop que não depende do `stdin`, por isso também funciona no MobaXterm). Se o prompt voltar *sem* você ter apertado `Ctrl+C`, veja a nota de diagnóstico em baixo.
+
+<details>
+<summary>Se o prompt voltar sozinho (diagnóstico)</summary>
+
+No Windows a causa mais comum é o wrapper: o `npx` chama um `.cmd` intermediário e, se esse wrapper decidir que o comando terminou, o prompt volta mesmo com o processo filho vivo. Nesse caso chame o launcher directamente, sem o `npx`:
 
 ```
 node ~/.pandanews/runtime/bin/cli.js start
@@ -67,19 +88,9 @@ node ~/.pandanews/runtime/bin/cli.js start
 
 (no CMD/MobaXterm use `node %USERPROFILE%\.pandanews\runtime\bin\cli.js start`)
 
-A partir do runtime permanente não há wrapper nenhum no meio: o processo que você vê é o launcher real. Como bónus, uma morte inesperada passa a ser registada em `~/.pandanews/data/backend.log` com o código de saída e a stack, para diagnóstico.
+A partir do runtime permanente não há wrapper nenhum no meio: o processo que você vê é o launcher real. Uma morte inesperada do launcher fica registada em `~/.pandanews/data/backend.log` com o código de saída e a stack, para diagnóstico.
 
-### Encerrar o app em background
-
-O backend roda destacado e **sobrevive ao fechamento do terminal** — incluindo o Ctrl+C. Para encerrá-lo sem reiniciar a máquina:
-
-```
-npx.cmd --yes --prefer-online @danhachuel/pandanews@latest kill
-```
-
-(o atalho `pandanews stop` também funciona). O comando lê o lock global `~/.pandanews/pandanews.pid`, encerra o backend e o launcher **por código**, sem abrir nenhuma janela de terminal, e limpa o lock.
-
-Ao iniciar uma nova versão, o launcher **encerra a instância anterior automaticamente** antes de subir — não é preciso matar à mão.
+</details>
 
 ## Status (versão 0.4.00)
 

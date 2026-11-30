@@ -318,7 +318,9 @@ export async function comandoKill(home) {
   limparPidGlobal(home);
 
   if (mortos > 0) {
-    console.log(`PandaNews encerrado (${mortos} processo(s)).`);
+    // Mensagem explícita (hotfix 0.6.12): o utilizador precisa de ler que as
+    // portas ficaram livres — "encerrado" sozinho não diz isso.
+    console.log(`Instância do PandaNews encerrada com sucesso. Portas liberadas. (${mortos} processo(s))`);
   } else {
     console.log('Nenhuma instância do PandaNews em execução.');
   }
@@ -367,6 +369,7 @@ function proxyApi(req, res) {
 let uiServer = null;
 let keepAliveTimer = null; // handle que segura o Event Loop (hotfix 0.6.01/0.6.02)
 let encerramentoLimpo = false; // true só quando a saída passa por encerrarSessao
+let launcherAtivo = false; // true só quando o launcher chegou a ancorar o loop
 
 // ------------------------------------------------------- launcher de pé
 //
@@ -387,6 +390,9 @@ let encerramentoLimpo = false; // true só quando a saída passa por encerrarSes
 // o stdin chega a EOF e o handle do stdin é largado (por isso a tentativa
 // anterior com `process.stdin.resume()` não segurava o loop nesses ambientes).
 export function manterLauncherVivo() {
+  // A partir daqui o processo É o launcher: uma morte que não passe pelo
+  // encerrarSessao é inesperada e deve ser diagnosticada (hotfix 0.6.12).
+  launcherAtivo = true;
   if (!keepAliveTimer) {
     keepAliveTimer = setInterval(() => {}, KEEPALIVE_INTERVAL_MS);
   }
@@ -406,7 +412,13 @@ export function manterLauncherVivo() {
 // `<home>/data/backend.log` (stderr vai para lá) para diagnosticar uma
 // regressão sem precisar reproduzir no terminal.
 process.on('exit', (code) => {
-  if (encerramentoLimpo) return;
+  // HOTFIX 0.6.12: o diagnóstico é do LAUNCHER, não do processo. O
+  // `pandanews kill` (e `version`/`help`) também importa este módulo e termina
+  // limpo — sem a guarda `launcherAtivo`, cada invocação do kill imprimia uma
+  // stack de "encerramento inesperado" que não era inesperado nada (medido no
+  // E2E do 0.6.12). Só um launcher que chegou a ancorar o loop é que tem morte
+  // inesperada para diagnosticar.
+  if (encerramentoLimpo || !launcherAtivo) return;
   console.error(`[pandanews] launcher encerrando com código ${code}`);
   console.error(new Error('stack do encerramento').stack);
 });

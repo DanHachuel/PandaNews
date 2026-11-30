@@ -443,6 +443,18 @@ assert(
   /encerramentoLimpo = true/.test(startSrc),
   'hotfix 0.6.02: encerrarSessao marca a saída como limpa (sem ruído no exit normal)',
 );
+assert(
+  /launcherAtivo/.test(startSrc) && /encerramentoLimpo \|\| !launcherAtivo/.test(startSrc),
+  'hotfix 0.6.12: diagnóstico de saída só para o launcher (kill/version/help saem limpos)',
+);
+assert(
+  /launcherAtivo = true/.test(corpoDaFuncao(startSrc, 'manterLauncherVivo')),
+  'hotfix 0.6.12: manterLauncherVivo marca o processo como launcher activo',
+);
+assert(
+  /Instância do PandaNews encerrada com sucesso\. Portas liberadas\./.test(startSrc),
+  'hotfix 0.6.12: pandanews kill avisa que as portas foram liberadas',
+);
 const corpoExit = corpoDaFuncao(startSrc, 'process.on'); // primeiro handler encontrado
 assert(
   /console\.error\(/.test(corpoDaFuncao(startSrc, 'process.on')) ||
@@ -464,6 +476,24 @@ assert(
 assert(
   /Se o terminal voltar ao prompt/.test(startSrc),
   'hotfix 0.6.02: launcher sugere o comando direto no arranque (sintoma do npx)',
+);
+// HOTFIX 0.6.12: o README deixou de afirmar que o Ctrl+C não mata o app — o
+// comportamento desde a 0.6.02 é o oposto (âncora inquebrável + encerrarSessao).
+assert(
+  /Como encerrar o PandaNews/.test(readmeSrc),
+  'hotfix 0.6.12: README tem a secção "Como encerrar o PandaNews"',
+);
+assert(
+  /pandanews kill/.test(readmeSrc),
+  'hotfix 0.6.12: README documenta `pandanews kill` para a parada forçada',
+);
+assert(
+  !/incluindo o Ctrl\+C/.test(readmeSrc),
+  'hotfix 0.6.12: README NÃO afirma mais que o backend sobrevive ao Ctrl+C',
+);
+assert(
+  /Encerrando PandaNews/.test(readmeSrc),
+  'hotfix 0.6.12: README descreve a parada normal (Ctrl+C -> "Encerrando PandaNews...")',
 );
 assert(
   /runtimeDir\(resolveHome\(\)/.test(corpoDaFuncao(startSrc, 'listenUi')) ||
